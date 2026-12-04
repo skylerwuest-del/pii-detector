@@ -44,7 +44,7 @@ Everything uses generated, fictional data. The program never deletes files on it
 
 ### 3. Correctness checks
 
-The repository has 62 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
+The repository has 76 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
 
 | # | Check (test) | What it verifies | Expected behavior | Observed result |
 |---|---|---|---|---|
@@ -65,7 +65,7 @@ Held-out results above are on synthetic data. They show the algorithm works as d
 
 - **Requirements:** Windows 10/11, 64-bit Python 3.11 or newer, and internet access once for installation.
 - **Dependencies:** PyTorch (CPU) and NumPy (`requirements.txt`). Optional: `pypdf`, `pytesseract` and `Pillow` (`requirements-optional.txt`), plus the Tesseract program for OCR (`winget install UB-Mannheim.TesseractOCR`).
-- **Easiest:** double-click `run.bat`, choose **6** (install) and then **4** (demo). Option **1** scans a folder you choose, **7** reviews flagged files and **8** opens the report.
+- **Easiest:** double-click `run.bat`, choose **6** (install) and then **4** (demo). Option **1** scans a folder you choose, **7** reviews flagged files, **8** opens the report and **G** opens the graphical interface (see [Graphical interface](#graphical-interface-gui)).
 - **Manual commands (PowerShell, in the project folder):**
 
 ```powershell
@@ -83,6 +83,8 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 ### 5. Team progress
 
 **Checkpoint version:** the submitted version is the commit tagged **`checkpoint`** ([browse it](https://github.com/skylerwuest-del/pii-detector/tree/checkpoint)). To get exactly that version, run `git clone https://github.com/skylerwuest-del/pii-detector.git` and then `git checkout checkpoint`.
+
+**Since the checkpoint:** a graphical interface (`gui.py`, `gui_charts.py`) with charts was added after the `checkpoint` tag, by Zachary with Claude Code. It is not part of the submitted checkpoint version; see [Graphical interface](#graphical-interface-gui).
 
 #### Contributions
 
@@ -142,7 +144,7 @@ The PII Detection Agent finds files that likely contain personal information so 
 
 For the quickest start, install 64-bit Python 3.11 or newer, then double-click **`run.bat`** (or run `.\run.bat` from PowerShell). The launcher works from any working directory. Choose **1** for a controlled directory scan or **2** for a full computer scan. On first use it creates `.venv`, installs CPU dependencies (internet required), and generates synthetic training data and trains if no checkpoint exists. Later scans reuse the saved checkpoint. Full scans keep the existing `SCAN` and `INSPECT` approval prompts.
 
-The launcher also offers **3** to regenerate synthetic data and retrain (replaces the saved checkpoint), **4** for the complete synthetic demo (also regenerates data and retrains), **5** to open `config.py` in Notepad, **6** to install or repair dependencies (including optional PDF support), **7** to review flagged files, **8** to open the last HTML report, **9** for the full Python menu, and **0** to exit. Edit variables directly in `config.py`; use option 3 after changing model, encoder, or training settings. Inside Python (`python main.py`) the menu offers the same scans plus **3** train/retrain, **4** model details (held-out precision/recall/F1/AUC, threshold, calibration, feedback labels used), **5** review flagged files, **6** restore from quarantine, **7** settings and **0** exit; choosing a scan without a trained model offers to train first. `python main.py <command>` runs the same features without menus (see *Command line*). Returning with `back` from mode 1 returns to the launcher menu; `exit` also ends that mode and returns to the launcher. A failed operation shows its error and returns to the menu.
+The launcher also offers **3** to regenerate synthetic data and retrain (replaces the saved checkpoint), **4** for the complete synthetic demo (also regenerates data and retrains), **5** to open `config.py` in Notepad, **6** to install or repair dependencies (including optional PDF support), **7** to review flagged files, **8** to open the last HTML report, **9** for the full Python menu, **G** for the graphical interface, and **0** to exit. Edit variables directly in `config.py`; use option 3 after changing model, encoder, or training settings. Inside Python (`python main.py`) the menu offers the same scans plus **3** train/retrain, **4** model details (held-out precision/recall/F1/AUC, threshold, calibration, feedback labels used), **5** review flagged files, **6** restore from quarantine, **7** settings and **0** exit; choosing a scan without a trained model offers to train first. `python main.py <command>` runs the same features without menus (see *Command line*). Returning with `back` from mode 1 returns to the launcher menu; `exit` also ends that mode and returns to the launcher. A failed operation shows its error and returns to the menu.
 
 Manual installation is also available:
 
@@ -187,6 +189,9 @@ main.py             Menu, navigator shell, settings, command line and explicit a
 review.py           Review flagged files: open, keep, dismiss, quarantine, Recycle Bin; feedback labels
 report.py           Self-contained HTML report (counts and paths, never matched values)
 ui.py               Stdlib-only terminal helpers: color (auto-off when piped), tables, progress, loss chart
+gui.py              Graphical interface (Tkinter): all features in tabs, background jobs with progress/Cancel
+gui_charts.py       Charts drawn on a Tk canvas (no plotting dependency), light and dark themes
+docs/               GUI screenshots
 demo.py             Complete synthetic-only demonstration
 tests/              Encoder, CNN, boundary, readers, scan engine, review, training, UI and CLI tests
 .github/workflows/  CI: tests, synthetic demo and CLI on Windows and Linux for every push
@@ -340,6 +345,29 @@ Statuses distinguish detected indicators, no supported indicators, unsupported i
 
 File contents are opened race-safely (see above). Directory traversal and Windows `tree.com` still check links before use rather than through open handles, so an adversary changing links during traversal could affect which names are listed, though not which file contents are read. Use a stable authorized synthetic tree. Generated output, dataset, environment and Git folders of this checkout are excluded to avoid feedback into scans. Reports contain metadata only. Disk usage still grows with file count. Ctrl+C during final sorting/report writing may leave a partial CSV; completed batches remain in SQLite. Application code never elevates filesystem permissions.
 
+## Graphical interface (GUI)
+
+Everything the terminal app does is also available in a window: `run.bat` option **G**, `python main.py gui` (add `--dark` for the dark theme), option **8** in the Python menu, or `python gui.py`. It uses Tkinter, which comes with Python on Windows, so there is nothing extra to install. The terminal app is unchanged.
+
+| Tab | What it does | Charts |
+|---|---|---|
+| **Scan a folder** | Choose a folder (Browse, quick picks for the synthetic demo, Documents, Downloads ...), preview its tree, tick "I own this folder or am authorized to audit it" (the equivalent of `select`), choose how many top files to verify, and scan. Summary tiles, a filterable ranked table (above threshold, new/changed, type, folder; sortable columns; load more), open file or folder, HTML report, and the verification table (counts only). | Score distribution with the decision threshold, riskiest folders, indicators found |
+| **Full computer** | Lists fixed drives and any interrupted earlier scan. Starting needs the word **SCAN** typed in a dialog; reading file contents afterwards needs **INSPECT** typed in a second dialog. Declining opens nothing. | Same as above, for the full scan |
+| **Review** | The verified files: open, open folder, keep (is PII), not PII, quarantine (with confirmation), Recycle Bin (with confirmation), skip; restore from quarantine. Decisions are saved as training labels. | Files by severity (status colors, always labeled) |
+| **Model** | Held-out results, "Generate data and retrain" with epochs, live charts while training (Cancel keeps the best epoch), and the learning checks: shuffled-label control, seed study, hyperparameter sweep. | Loss per epoch, validation AUC per epoch, calibration, test outcomes (confusion matrix), mistakes by path family, learning-check results |
+| **Settings** | The same validated scan options as the menu: apply for the session, save to `user_settings.json`, reset; open `config.py` or the outputs folder; light or dark theme. | |
+| **Log** | Everything the engine prints (training tables, experiment output, errors with details). | |
+
+Long jobs (scans, verification, training, experiments) run in the background with a progress bar and a **Cancel** button, so the window never freezes; Cancel keeps finished work exactly like Ctrl+C. Every chart shows exact values on hover. Chart colors come from a palette checked for color-vision deficiency and contrast in both themes; two-series charts have a legend and direct labels, and risk colors always appear with a text label.
+
+![Scan tab after scanning the synthetic demo](docs/gui-scan.png)
+
+![Model tab with training charts](docs/gui-model.png)
+
+![Review tab](docs/gui-review.png)
+
+![Model tab, dark theme](docs/gui-model-dark.png)
+
 ## Reviewing and cleaning up flagged files
 
 After a scan, `review` (navigator), menu option 5, `run.bat` option 7 or `python main.py review` steps through every inspected file that has PII indicators (`--all` includes the rest). For each file you see its severity, indicator counts, CNN score and size, then choose:
@@ -381,7 +409,7 @@ Passing a folder to `scan` is the authorization for that folder (like selecting 
 
 ## Continuous integration
 
-`.github/workflows/tests.yml` runs on every push and pull request on **Windows and Linux** with Python 3.11 and 3.13: it installs CPU PyTorch and the optional PDF reader, runs all unit tests (on Windows this includes the junction-boundary and fixed-drive tests that are skipped elsewhere), runs the synthetic demo, and exercises the command line. Check the Actions tab on GitHub for results.
+`.github/workflows/tests.yml` runs on every push and pull request on **Windows and Linux** with Python 3.11 and 3.13: it installs CPU PyTorch and the optional PDF reader, runs all unit tests (on Windows this includes the junction-boundary and fixed-drive tests that are skipped elsewhere; on Linux the GUI tests run on a virtual display), runs the synthetic demo, and exercises the command line. Check the Actions tab on GitHub for results.
 
 ## Lesson 36 and Lesson 41
 

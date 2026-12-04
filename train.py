@@ -184,8 +184,12 @@ def feedback_records():
     return entries * max(1, config.FEEDBACK_REPEAT)
 
 
-def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=False, data=None):
-    """Train one CNN. Returns a results dict; saves weights only when `checkpoint` is given."""
+def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=False, data=None, on_epoch=None, cancel=None):
+    """Train one CNN. Returns a results dict; saves weights only when `checkpoint` is given.
+
+    on_epoch(epoch, epochs, record, improved) is called after every epoch (for a GUI);
+    cancel is an optional threading.Event: setting it stops like Ctrl+C and keeps the best epoch.
+    """
     random.seed(seed)
     torch.manual_seed(seed)
     torch.set_num_threads(config.NUM_THREADS)
@@ -232,6 +236,8 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
         print(ui.style(f"{'epoch':>5}  {'':22}  {'train':>7}  {'valid':>7}  {'val AUC':>7}  {'val F1':>6}  {'lr':>8}", "bold"))
     try:
         for epoch in range(1, epochs + 1):
+            if cancel is not None and cancel.is_set():
+                raise KeyboardInterrupt  # Same clean path as Ctrl+C: keep the best epoch so far.
             paths = [r["path"] for r in train_records]
             if config.AUGMENT_TRAINING_PATHS:
                 paths = [augment_path(p, rng) for p in paths]
@@ -267,6 +273,8 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
                 best_state = copy.deepcopy(model.state_dict())
             else:
                 stale += 1
+            if on_epoch:
+                on_epoch(epoch, epochs, record, improved)
             if not quiet:
                 print(f"{epoch:>5}  {ui.bar(epoch / epochs, 22)}  {record['train']:7.4f}  {validation_loss:7.4f}  "
                       f"{validation_auc:7.3f}  {validation_f1:6.3f}  {learning_rate:8.1e}" + (ui.style("  best", "green") if improved else ""))
@@ -360,11 +368,11 @@ def report(results):
         print("Add training families that separate these words by content to reduce such mistakes.")
 
 
-def train(epochs=None, seed=None):
+def train(epochs=None, seed=None, on_epoch=None, cancel=None):
     config.OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
     ui.heading("Training the path CNN")
     results = run_training(seed if seed is not None else config.RANDOM_SEED,
-                           epochs or config.EPOCHS, config.OUTPUT_DIRECTORY / "model.pt")
+                           epochs or config.EPOCHS, config.OUTPUT_DIRECTORY / "model.pt", on_epoch=on_epoch, cancel=cancel)
     (config.OUTPUT_DIRECTORY / "training_metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     report(results)
     ui.ok(f"Saved {config.OUTPUT_DIRECTORY / 'model.pt'}")
