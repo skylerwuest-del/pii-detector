@@ -7,6 +7,7 @@ Every chart shows its values on hover; grids and axes stay quiet.
 """
 import math
 import tkinter as tk
+from tkinter import font
 
 THEMES = {
     "light": dict(surface="#ffffff", panel="#f5f6f8", text="#191919", muted="#666666", grid="#ececec",
@@ -74,13 +75,18 @@ class Chart(tk.Canvas):
         c = self.colors
         self.configure(background=c["surface"])
         width, height = max(self.winfo_width(), 50), max(self.winfo_height(), 50)
-        self.create_text(12, 10, text=self.title, anchor="nw", fill=c["text"], font=FONT_TITLE)
+        title = self.create_text(12, 8, text=self.title, anchor="nw", fill=c["text"], font=FONT_TITLE,
+                                 width=width - 24)
+        self.header_bottom = self.bbox(title)[3] + 3
         if self.subtitle:
-            self.create_text(12, 28, text=self.subtitle, anchor="nw", fill=c["muted"], font=FONT_SMALL)
+            subtitle = self.create_text(12, self.header_bottom, text=self.subtitle, anchor="nw",
+                                        fill=c["muted"], font=FONT_SMALL, width=width - 24)
+            self.header_bottom = self.bbox(subtitle)[3] + 3
         if not self.has_data():
             self.create_text(width / 2, height / 2 + 10, text=self.empty_text, fill=c["muted"], font=FONT)
             return
-        self.draw(width, height)
+        if width >= 160 and height >= self.header_bottom + 75:
+            self.draw(width, height)
 
     def draw(self, width, height):
         raise NotImplementedError
@@ -107,7 +113,8 @@ class Chart(tk.Canvas):
         self.tag_raise(item, box)
 
     def plot_area(self, width, height, left=52, top=46, right=16, bottom=34):
-        return left, top, width - right, height - bottom
+        line_height = font.Font(root=self, font=FONT_SMALL).metrics("linespace")
+        return left, max(top, self.header_bottom + 6), width - right, height - max(bottom, 2 * line_height + 12)
 
     def y_axis(self, x0, y0, x1, y1, low, high, label_format=fmt):
         c = self.colors
@@ -136,7 +143,10 @@ class LineChart(Chart):
 
     def draw(self, width, height):
         c = self.colors
-        x0, y0, x1, y1 = self.plot_area(width, height, top=64 if len(self.series) > 1 else 46, right=70)
+        legend = len(self.series) > 1
+        legend_height = font.Font(root=self, font=FONT_SMALL).metrics("linespace")
+        x0, y0, x1, y1 = self.plot_area(width, height,
+                                       top=self.header_bottom + legend_height + 10 if legend else 46)
         values = [v for _, line in self.series for v in line]
         low, high = (min(self.y_range[0], min(values)), max(self.y_range[1], max(values))) if self.y_range else (min(values), max(values))
         if high - low < 1e-9:
@@ -162,14 +172,13 @@ class LineChart(Chart):
                 self.create_line(*[p for xy in points for p in xy], fill=color, width=2, smooth=False)
             px, py = points[-1]
             self.create_oval(px - 4, py - 4, px + 4, py + 4, fill=color, outline=c["surface"], width=2)
-            if len(self.series) > 1:  # Direct label at the line end, in text ink, beside its marker.
-                self.create_text(px + 8, py, text=name, anchor="w", fill=c["text"], font=FONT_SMALL)
-        if len(self.series) > 1:  # Legend: always present for two or more series.
+        if legend:
             lx = x0
+            ly = self.header_bottom + legend_height / 2
             for index, (name, _) in enumerate(self.series):
                 color = c["series"][index % len(c["series"])]
-                self.create_line(lx, 50, lx + 16, 50, fill=color, width=2)
-                item = self.create_text(lx + 20, 50, text=name, anchor="w", fill=c["text"], font=FONT_SMALL)
+                self.create_line(lx, ly, lx + 16, ly, fill=color, width=2)
+                item = self.create_text(lx + 20, ly, text=name, anchor="w", fill=c["text"], font=FONT_SMALL)
                 lx = self.bbox(item)[2] + 14
 
     def x_of(self, i):
@@ -182,7 +191,7 @@ class LineChart(Chart):
 
     def on_crosshair(self, event):
         self.delete("hover")
-        if not self.has_data():
+        if not self.has_data() or not hasattr(self, "box") or self.winfo_width() < 160:
             return
         x0, y0, x1, y1 = self.box
         if not (x0 - 8 <= event.x <= x1 + 8 and y0 <= event.y <= y1):
@@ -220,8 +229,9 @@ class BarChart(Chart):
 
     def draw(self, width, height):
         c = self.colors
-        label_width = min(220, max(60, max(len(str(label)) for label, _ in self.items) * 6 + 10))
-        x0, y0, x1, y1 = 12 + label_width, 46, width - 60, height - 10
+        label_font = font.Font(root=self, font=FONT_SMALL)
+        label_width = min(width * 0.48, 220, max(60, max(label_font.measure(str(label)) for label, _ in self.items) + 10))
+        x0, y0, x1, y1 = 12 + label_width, self.header_bottom + 6, width - 60, height - 10
         top = max(v for _, v in self.items) or 1
         slot = (y1 - y0) / len(self.items)
         bar = max(6, min(22, slot - 6))
@@ -230,7 +240,11 @@ class BarChart(Chart):
             length = (x1 - x0) * (value / top)
             color = c[self.colors_override[index]] if self.colors_override else c["series"][0]
             self.create_rectangle(x0, y, x0 + max(2, length), y + bar, fill=color, outline="")
-            shown = str(label) if len(str(label)) * 6 < label_width else "..." + str(label)[-(label_width // 6 - 3):]
+            shown = str(label)
+            if label_font.measure(shown) > label_width:
+                while shown and label_font.measure("…" + shown) > label_width:
+                    shown = shown[1:]
+                shown = "…" + shown
             self.create_text(x0 - 8, y + bar / 2, text=shown, anchor="e", fill=c["text"], font=FONT_SMALL)
             self.create_text(x0 + max(2, length) + 6, y + bar / 2, text=self.value_format(value), anchor="w",
                              fill=c["muted"], font=FONT_SMALL)
@@ -259,7 +273,11 @@ class ColumnChart(Chart):
     def draw(self, width, height):
         c = self.colors
         x0, y0, x1, y1 = self.plot_area(width, height)
-        top = nice_ticks(0, max(self.values))[-1] or 1
+        maximum = max(self.values)
+        ticks = nice_ticks(0, maximum)
+        top = ticks[-1]
+        if top < maximum:
+            top += ticks[1] - ticks[0]
         self.y_axis(x0, y0, x1, y1, 0, top)
         n = len(self.values)
         slot = (x1 - x0) / n
@@ -295,8 +313,8 @@ class ReliabilityChart(Chart):
 
     def draw(self, width, height):
         c = self.colors
-        size = min(width - 70, height - 80)
-        x0, y0 = 52, 46
+        x0, y0, right, bottom = self.plot_area(width, height, right=64, bottom=54)
+        size = min(right - x0, bottom - y0)
         x1, y1 = x0 + size, y0 + size
         self.y_axis(x0, y0, x1, y1, 0, 1)
         for t in (0, 0.5, 1):
@@ -330,12 +348,13 @@ class ConfusionChart(Chart):
         cells = [("Caught PII", k["tp"], 0, 0), ("False alarm", k["fp"], 1, 0),
                  ("Missed PII", k["fn"], 0, 1), ("Correct skip", k["tn"], 1, 1)]
         top = max(v for _, v, _, _ in cells) or 1
-        x0, y0 = 110, 60
+        x0 = font.Font(root=self, font=FONT_SMALL).measure("Not flagged") + 22
+        y0 = self.header_bottom + font.Font(root=self, font=FONT_SMALL).metrics("linespace") + 10
         cw, ch = min(150, (width - x0 - 20) / 2), min(60, (height - y0 - 14) / 2)
-        self.create_text(x0 + cw / 2, y0 - 6, text="really PII", anchor="s", fill=c["muted"], font=FONT_SMALL)
-        self.create_text(x0 + cw * 1.5, y0 - 6, text="really benign", anchor="s", fill=c["muted"], font=FONT_SMALL)
-        self.create_text(x0 - 8, y0 + ch / 2, text="flagged", anchor="e", fill=c["muted"], font=FONT_SMALL)
-        self.create_text(x0 - 8, y0 + ch * 1.5, text="not flagged", anchor="e", fill=c["muted"], font=FONT_SMALL)
+        self.create_text(x0 + cw / 2, y0 - 6, text="Actual PII", anchor="s", fill=c["muted"], font=FONT_SMALL)
+        self.create_text(x0 + cw * 1.5, y0 - 6, text="Actual benign", anchor="s", fill=c["muted"], font=FONT_SMALL)
+        self.create_text(x0 - 8, y0 + ch / 2, text="Flagged", anchor="e", fill=c["muted"], font=FONT_SMALL)
+        self.create_text(x0 - 8, y0 + ch * 1.5, text="Not flagged", anchor="e", fill=c["muted"], font=FONT_SMALL)
         ramp = c["ramp"]
         for label, value, col, row in cells:
             step = min(len(ramp) - 1, int(value / top * (len(ramp) - 1)))
@@ -347,3 +366,50 @@ class ConfusionChart(Chart):
             self.create_text(cx0 + cw / 2, cy0 + ch / 2 - 8, text=f"{value:,}", fill=ink, font=FONT_TITLE)
             self.create_text(cx0 + cw / 2, cy0 + ch / 2 + 10, text=label, fill=ink, font=FONT_SMALL)
             self.add_hit(cx0, cy0, cx0 + cw, cy0 + ch, f"{label}: {value:,} test paths")
+
+
+class RankingChart(Chart):
+    """Plot score-derived points using their actual x coordinates."""
+    def __init__(self, master, x_label, y_label, integer_x=False, **kw):
+        super().__init__(master, **kw)
+        self.x_label, self.y_label, self.integer_x = x_label, y_label, integer_x
+        self.points, self.reference = [], None
+        self.bind("<Motion>", self.on_point)
+
+    def set_data(self, points, reference=None):
+        self.points, self.reference = points or [], reference
+        self.pixels = []
+        self.redraw()
+
+    def has_data(self):
+        return bool(self.points)
+
+    def draw(self, width, height):
+        c = self.colors
+        x0, y0, x1, y1 = self.plot_area(width, height)
+        maximum = self.points[-1][0]
+        ticks = ([t for t in nice_ticks(0, maximum) if t <= maximum and int(t) == t]
+                 if self.integer_x else [0, 0.25, 0.5, 0.75, 1])
+        self.y_axis(x0, y0, x1, y1, 0, 1, label_format=lambda t: f"{t:.0%}")
+        for tick in ticks:
+            x = x0 + (x1 - x0) * tick / maximum
+            self.create_text(x, y1 + 5, text=fmt(tick), anchor="n", font=FONT_SMALL, fill=c["muted"])
+        self.create_text((x0 + x1) / 2, height - 4, text=self.x_label, anchor="s",
+                         font=FONT_SMALL, fill=c["muted"])
+        if self.reference is not None:
+            y = y1 - (y1 - y0) * self.reference
+            self.create_line(x0, y, x1, y, dash=(4, 3), fill=c["reference"])
+        self.pixels = [(x0 + (x1 - x0) * x / maximum, y1 - (y1 - y0) * y) for x, y in self.points]
+        self.create_line(*[coordinate for point in self.pixels for coordinate in point],
+                         width=2, fill=c["series"][0])
+
+    def on_point(self, event):
+        self.delete("hover")
+        if not self.has_data() or not self.pixels:
+            return
+        index, (px, py) = min(enumerate(self.pixels),
+                             key=lambda item: (event.x - item[1][0]) ** 2 + (event.y - item[1][1]) ** 2)
+        if (px - event.x) ** 2 + (py - event.y) ** 2 <= 144:
+            x, y = self.points[index]
+            label = fmt(x) if self.integer_x else f"{x:.1%}"
+            self.show_tooltip(event.x, event.y, f"{self.x_label} {label}\n{self.y_label} {y:.1%}")

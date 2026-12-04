@@ -113,6 +113,19 @@ def content_for(label, csv_file=False):
     return "topic,value\nproject,synthetic documentation\n" if csv_file else "General project notes. Configure the blue theme. No personal records here.\n"
 
 
+def generate_demo():
+    """Create the small set of fictional files used by the scan demo."""
+    demo = {"Documents/employees.csv": content_for(1, True),
+            "Documents/personal_notes.txt": content_for(0), "Calendar/schedule.txt": content_for(1),
+            "Meeting Notes/summary.txt": content_for(0), "Misc/item.txt": content_for(1),
+            "settings/config.txt": content_for(0), "unsupported.bin": "synthetic only",
+            ".gitignore": "private/payroll.csv\ncontacts/\n"}
+    for relative, text in demo.items():
+        target = config.TEST_DIRECTORY / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+
 def generate():
     proportions = [config.TRAIN_SPLIT, config.VALIDATION_SPLIT, config.TEST_SPLIT]
     if min(proportions) <= 0 or abs(sum(proportions) - 1) > 1e-8:
@@ -144,15 +157,7 @@ def generate():
                     groups[split].append(dict(path=relative, label=label, family=family, size=size))
     config.DATA_DIRECTORY.mkdir(parents=True, exist_ok=True)
     (config.DATA_DIRECTORY / "dataset.json").write_text(json.dumps(groups, indent=2), encoding="utf-8")
-    demo = {"Documents/employees.csv": content_for(1, True),
-            "Documents/personal_notes.txt": content_for(0), "Calendar/schedule.txt": content_for(1),
-            "Meeting Notes/summary.txt": content_for(0), "Misc/item.txt": content_for(1),
-            "settings/config.txt": content_for(0), "unsupported.bin": "synthetic only",
-            ".gitignore": "private/payroll.csv\ncontacts/\n"}
-    for relative, text in demo.items():
-        target = config.TEST_DIRECTORY / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+    generate_demo()
     print("Generated synthetic dataset:", {k: len(v) for k, v in groups.items()})
     return groups
 
