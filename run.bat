@@ -18,9 +18,11 @@ echo [6] Install / repair dependencies
 echo [7] Review flagged files ^(open, keep, quarantine, recycle^)
 echo [8] Open the last HTML report
 echo [9] Full menu ^(settings, restore, model details^)
+echo [G] Graphical interface ^(GUI with charts^)
 echo [0] Exit
 echo.
-choice /c 1234567890 /n /m "Select an option: "
+choice /c 1234567890G /n /m "Select an option: "
+if errorlevel 11 goto gui
 if errorlevel 10 goto done
 if errorlevel 9 goto fullmenu
 if errorlevel 8 goto report
@@ -70,6 +72,16 @@ echo Loading Python and PyTorch can take up to a minute; the window is working, 
 call :runtime
 if errorlevel 1 goto failed
 "%PYTHON%" main.py report
+if errorlevel 1 goto failed
+goto menu
+
+:gui
+echo.
+echo Opening the graphical interface... please wait.
+echo Loading Python and PyTorch can take up to a minute; the window will appear when ready.
+call :ready
+if errorlevel 1 goto failed
+"%PYTHON%" gui.py
 if errorlevel 1 goto failed
 goto menu
 

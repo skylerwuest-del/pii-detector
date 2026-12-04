@@ -350,6 +350,10 @@ class InterfaceTests(Base):
             self.assertFalse(settings_file.exists())
 
     def test_cli_scan_exit_codes_and_results(self):
+        # The CLI's --top sets config.TOP_K_FILES for the process; keep that out of later tests.
+        keep = patch.object(config, "TOP_K_FILES", config.TOP_K_FILES)
+        keep.start()
+        self.addCleanup(keep.stop)
         self.checkpoint()
         (self.root / "people.txt").write_text("Email: a@example.invalid", encoding="utf-8")
         self.assertEqual(main.cli(["scan", str(self.root), "--no-inspect", "--fail-on-pii"]), 0)  # Nothing opened.

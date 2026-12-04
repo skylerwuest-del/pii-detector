@@ -388,6 +388,7 @@ def main():
         print("  [5] Review flagged files        - open, keep, dismiss, quarantine or recycle")
         print("  [6] Restore from quarantine")
         print("  [7] Settings")
+        print("  [8] Open the graphical interface (GUI)")
         print("  [0] Exit\n")
         try:
             selection = input("Enter selection: ").strip().lower() or str(config.DEFAULT_SCAN_MODE)
@@ -405,6 +406,9 @@ def main():
             elif selection == "6":
                 from review import restore_interactive
                 restore_interactive()
+            elif selection == "8":
+                from gui import launch
+                launch()
             elif selection == "7":
                 settings_menu()
             elif selection in ("0", "q", "quit", "exit"):
@@ -446,6 +450,8 @@ def build_parser():
     p = sub.add_parser("review", help="review verified files")
     p.add_argument("--all", action="store_true", help="include files without indicators")
     sub.add_parser("restore", help="restore a quarantined file")
+    p = sub.add_parser("gui", help="open the graphical interface")
+    p.add_argument("--dark", action="store_true", help="start in the dark theme")
     p = sub.add_parser("train", help="generate synthetic data and retrain")
     p.add_argument("--epochs", type=int)
     return parser
@@ -504,6 +510,9 @@ def cli(argv):
     elif args.command == "review":
         from review import review
         review(include_clean=args.all)
+    elif args.command == "gui":
+        from gui import launch
+        launch("dark" if args.dark else "light")
     elif args.command == "restore":
         from review import restore_interactive
         restore_interactive()

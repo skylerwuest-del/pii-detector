@@ -114,7 +114,12 @@ def interrupted_scan(full=True):
     return meta if meta and not meta.get("complete") else None
 
 
-def scan(roots, full=False, predictor=None, quiet=False):
+def scan(roots, full=False, predictor=None, quiet=False, on_progress=None, cancel=None):
+    """Rank every file under `roots`.
+
+    on_progress(files_done, scores_reused) is called after each batch (for a GUI);
+    cancel is an optional threading.Event: setting it stops like Ctrl+C, keeping finished batches.
+    """
     predictor = predictor or Predictor()  # Same class and checkpoint for both modes.
     roots = [Path(r).absolute() for r in roots]
     if config.TOP_K_FILES < 0 or config.INFERENCE_BATCH_SIZE < 1:
@@ -171,6 +176,8 @@ def scan(roots, full=False, predictor=None, quiet=False):
         history.store([(p, s, m, score, predictor.model_id, now) for p, _, score, s, m, _ in rows])
         paths.flush()
         progress.update(count, f"reused {reused:,}" if reused else "")
+        if on_progress:
+            on_progress(count, reused)
 
     with (config.OUTPUT_DIRECTORY / f"{prefix}file_paths.txt").open("w", encoding="utf-8") as paths, (config.OUTPUT_DIRECTORY / f"{prefix}results.csv").open("w", encoding="utf-8", newline="") as report:
         writer = csv.writer(report)
@@ -179,6 +186,8 @@ def scan(roots, full=False, predictor=None, quiet=False):
         try:
             for root in roots:
                 for entry in enumerate_entries(root, excluded, stats):
+                    if cancel is not None and cancel.is_set():
+                        raise KeyboardInterrupt  # Same clean path as Ctrl+C.
                     if limit is not None and count + len(batch) >= limit:
                         break
                     batch.append(entry)
@@ -276,6 +285,19 @@ def folder_risk(database, depth=1, limit=10):
     return rows[:limit] if limit else rows
 
 
+def score_histogram(database, bins=20):
+    """Counts of files per score bin [i/bins, (i+1)/bins) for a distribution chart."""
+    counts = [0] * bins
+    connection = sqlite3.connect(database)
+    try:
+        for bucket, n in connection.execute("SELECT MIN(CAST(score * ? AS INTEGER), ?), COUNT(*) FROM results GROUP BY 1",
+                                            (bins, bins - 1)):
+            counts[int(bucket)] = n
+    finally:
+        connection.close()
+    return counts
+
+
 def print_rows(rows, threshold, offset=0, multi_root=False):
     table = []
     for rank, (path, root, score, status) in enumerate(rows, offset + 1):
@@ -321,6 +343,23 @@ def print_summary(database):
     print(f"\nReports: {config.OUTPUT_DIRECTORY / (prefix + 'results.csv')}  |  paths: {config.OUTPUT_DIRECTORY / (prefix + 'file_paths.txt')}")
 
 
+def write_inspection_report(results):
+    """Save inspection verdicts (counts only, never values) to inspection_report.csv; returns its path or None."""
+    if not results:
+        return None
+    report = config.OUTPUT_DIRECTORY / "inspection_report.csv"
+    config.OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    with report.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["absolute_path", "scan_root", "cnn_score", "status", "severity", "indicator_counts", "truncated"])
+        for candidate, result in results:
+            found = result.get("counts", {})
+            writer.writerow([candidate["path"], candidate["root"], f"{candidate['score']:.4f}", result["status"],
+                             result.get("severity", "None"), ";".join(f"{n}={c}" for n, c in found.items()),
+                             result.get("truncated", False)])
+    return report
+
+
 def print_inspections(candidates, approved):
     """Read the top candidates, print a compact verdict per file, and save a values-free report."""
     results = inspect_candidates(candidates, approved)
@@ -328,7 +367,7 @@ def print_inspections(candidates, approved):
         ui.info("Content inspection declined: no file contents were opened.")
         return results
     ui.heading("Content verification (deterministic rules; matched values are never shown)")
-    confirmed, rows = 0, []
+    confirmed = 0
     for candidate, result in results:
         found = result.get("counts", {})
         level = result.get("severity", "None")
@@ -346,17 +385,10 @@ def print_inspections(candidates, approved):
               + ("  |  truncated at byte cap" if result.get("truncated") else ""))
         if found:
             confirmed += 1
-        rows.append([candidate["path"], candidate["root"], f"{candidate['score']:.4f}", result["status"], level,
-                     ";".join(f"{n}={c}" for n, c in found.items()), result.get("truncated", False)])
     print()
-    if rows:
-        report = config.OUTPUT_DIRECTORY / "inspection_report.csv"
-        config.OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
-        with report.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.writer(handle)
-            writer.writerow(["absolute_path", "scan_root", "cnn_score", "status", "severity", "indicator_counts", "truncated"])
-            writer.writerows(rows)
-        (ui.warn if confirmed else ui.ok)(f"{confirmed} of {len(rows)} inspected files contain PII indicators. "
+    report = write_inspection_report(results)
+    if report:
+        (ui.warn if confirmed else ui.ok)(f"{confirmed} of {len(results)} inspected files contain PII indicators. "
                                            f"Use `review` to go through them: {report}")
         print("No indicators does not prove a file is free of PII; rules can miss formats and encodings.")
     else:
