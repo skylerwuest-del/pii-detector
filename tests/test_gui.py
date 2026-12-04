@@ -56,6 +56,12 @@ class Base(unittest.TestCase):
 
 
 class EngineHookTests(Base):
+    def test_demo_can_be_created_without_a_training_dataset(self):
+        from generate_data import generate_demo
+        generate_demo()
+        self.assertTrue((config.TEST_DIRECTORY / "Documents" / "employees.csv").is_file())
+        self.assertFalse(config.DATA_DIRECTORY.exists())
+
     def test_scan_progress_callback_and_histogram(self):
         seen = []
         scan([self.root_dir], predictor=Predictor(self.checkpoint()), quiet=True,
@@ -94,9 +100,31 @@ class EngineHookTests(Base):
         candidate = dict(path=str(self.root_dir / "contacts.txt"), root=str(self.root_dir), score=0.9)
         result = dict(status="PII INDICATORS DETECTED", severity="Medium", counts={"Phone": 1, "Name": 1})
         report = write_inspection_report([(candidate, result)])
-        rows = list(csv.DictReader(report.open(encoding="utf-8")))
+        with report.open(encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
         self.assertEqual(rows[0]["indicator_counts"], "Phone=1;Name=1")
         self.assertEqual(rows[0]["severity"], "Medium")
+
+    def test_ranking_curves_handle_score_ties(self):
+        pr, recall, average_precision = train.ranking_curves([1, 0, 1], [0.8, 0.8, 0.5])
+        self.assertEqual(pr, [[0, 1], [0.5, 0.5], [1, 2 / 3]])
+        self.assertEqual(recall, [[0, 0], [1, 0.25], [2, 0.5], [3, 1]])
+        self.assertAlmostEqual(average_precision, 7 / 12)
+        self.assertEqual(train.keyword_prediction("HR/NÓMINA-2026.csv"), 1)
+        self.assertEqual(train.keyword_prediction("docs/contactsheet.csv"), 0)
+
+    def test_auto_tune_evaluates_only_winner_on_test_and_saves_settings(self):
+        with patch.object(config, "EXAMPLES_PER_FAMILY", 2):
+            generate()
+        with patch.object(train, "run_training", wraps=train.run_training) as run:
+            result = train.train(1, parameters={"num_filters": 8, "batch_size": 16}, auto_tune=True)
+        self.assertEqual([call.kwargs.get("validation_only", False) for call in run.call_args_list],
+                         [True, True, True, True, False])
+        self.assertEqual(result["parameters"]["batch_size"], 16)
+        self.assertEqual(result["recall_at_k"][-1], [result["test_examples"], 1])
+        self.assertIn("confusion", result["keyword_baseline"])
+        self.assertTrue((self.output / "training_metrics.json").is_file())
+        Predictor(self.output / "model.pt")
 
 
 @unittest.skipUnless(DISPLAY, "Tkinter display not available")
@@ -117,6 +145,19 @@ class GuiTests(Base):
         self.addCleanup(self.tk.destroy)
         self.app = gui.App(self.tk, synchronous=True)
         self.tk.update()
+
+    def test_quick_picks_select_a_folder_and_reset_authorization(self):
+        tab = self.app.scan_tab
+        tab.folder.set(str(self.root_dir))
+        tab.authorized.set(True)
+        tab.update_buttons()
+        tab.pick_demo()
+        self.assertEqual(Path(tab.folder.get()), config.TEST_DIRECTORY)
+        self.assertTrue(config.TEST_DIRECTORY.is_dir())
+        self.assertFalse(tab.authorized.get())
+        self.assertTrue(tab.scan_button.instate(["disabled"]))
+        tab.pick_folder(self.root_dir)
+        self.assertEqual(Path(tab.folder.get()), self.root_dir)
 
     def scan_root(self):
         self.checkpoint()
@@ -228,6 +269,8 @@ class GuiTests(Base):
             self.assertEqual(len(self.app.model_tab.live), 2)  # Live chart updates, one per epoch.
             self.assertNotEqual(self.app.model_tab.cards["f1"].value.cget("text"), "-")
             self.assertTrue(self.app.model_tab.loss.has_data() and self.app.model_tab.confusion.has_data())
+            self.assertTrue(self.app.model_tab.pr.has_data() and self.app.model_tab.recall_at_k.has_data())
+            self.assertEqual(len(self.app.model_tab.baseline.get_children()), 2)
             self.app.model_tab.control()
             self.assertEqual([label for label, _ in self.app.model_tab.experiment.items], ["real labels", "shuffled labels"])
 

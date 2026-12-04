@@ -12,13 +12,14 @@ import random
 import re
 import statistics
 import time
+from itertools import groupby
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 import config
 import ui
 from model import PathCNN, model_settings
-from preprocessing import PathEncoder, metadata_features
+from preprocessing import PathEncoder, metadata_features, normalize_path
 from generate_data import build_families
 
 # Neutral parent folders and file-name habits seen on real computers. They carry no label,
@@ -26,6 +27,38 @@ from generate_data import build_families
 NEUTRAL_DIRECTORIES = ("users/alex", "documents", "downloads", "desktop", "backup", "old files",
                        "2023", "2024", "projects", "shared", "onedrive", "new folder", "temp", "d")
 COPY_SUFFIXES = (" (1)", " - copy", "_copy", "_final", "_v2", "_old", "-backup")
+PII_KEYWORDS = frozenset(
+    "ssn payroll employee personnel passport tax w2 w4 pii patient medical salary "
+    "contacts roster bank dni nomina onboarding".split()
+)
+
+
+def keyword_prediction(path):
+    """Fixed whole-token baseline over path components and filenames."""
+    return int(bool(PII_KEYWORDS.intersection(re.findall(r"[a-z0-9]+", normalize_path(path, True)))))
+
+
+def ranking_curves(labels, scores):
+    """Use every distinct threshold for PR and every review budget K for recall."""
+    positives = sum(labels)
+    if not positives:
+        return [], [], None
+    ranked = sorted(zip(scores, labels), key=lambda pair: pair[0], reverse=True)
+    pr = [[0, 1]]
+    recall_at_k = [[0, 0]]
+    seen = caught = 0
+    average_precision = 0.0
+    for _, group in groupby(ranked, key=lambda pair: pair[0]):
+        group_labels = [label for _, label in group]
+        count, hits = len(group_labels), sum(group_labels)
+        # Expected recall for partial tie groups gives equal credit to equally scored paths.
+        recall_at_k.extend([seen + k, (caught + hits * k / count) / positives] for k in range(1, count + 1))
+        caught += hits
+        seen += count
+        precision = caught / seen
+        pr.append([caught / positives, precision])
+        average_precision += hits / positives * precision
+    return pr, recall_at_k, average_precision
 
 
 def augment_path(path, rng):
@@ -184,7 +217,8 @@ def feedback_records():
     return entries * max(1, config.FEEDBACK_REPEAT)
 
 
-def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=False, data=None, on_epoch=None, cancel=None):
+def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=False, data=None, on_epoch=None, cancel=None,
+                 parameters=None, validation_only=False):
     """Train one CNN. Returns a results dict; saves weights only when `checkpoint` is given.
 
     on_epoch(epoch, epochs, record, improved) is called after every epoch (for a GUI);
@@ -196,7 +230,10 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
     rng = random.Random(seed)
     data = data or load_dataset()
     encoder = PathEncoder(strip_accents=config.STRIP_ACCENTS)
+    parameters = parameters or {}
     settings = model_settings()
+    settings.update({name: value for name, value in parameters.items() if name in settings})
+    batch_size = parameters.get("batch_size", config.BATCH_SIZE)
     use_metadata = settings["num_extra_features"] > 0
     encode = lambda paths: torch.tensor([encoder.encode(p) for p in paths], dtype=torch.long)
     def extras(records, paths=None):
@@ -206,17 +243,19 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
         return torch.tensor([metadata_features(p, r.get("size", 0)) for p, r in zip(paths, records)], dtype=torch.float32)
     feedback = feedback_records()
     train_records = list(data["train"]) + feedback
-    labels = {split: [r["label"] for r in data[split]] for split in ("validation", "test")}
+    splits = ("validation",) if validation_only else ("validation", "test")
+    labels = {split: [r["label"] for r in data[split]] for split in splits}
     train_labels = [r["label"] for r in train_records]
     if shuffle_labels:  # Control run: a model that learns from labels must fail on shuffled ones.
         rng.shuffle(train_labels)
     y_train = torch.tensor(train_labels, dtype=torch.float32)
-    x = {s: encode([r["path"] for r in data[s]]) for s in ("validation", "test")}
-    extra = {s: extras(data[s]) for s in ("validation", "test")}
-    y = {s: torch.tensor(labels[s], dtype=torch.float32) for s in ("validation", "test")}
+    x = {s: encode([r["path"] for r in data[s]]) for s in splits}
+    extra = {s: extras(data[s]) for s in splits}
+    y = {s: torch.tensor(labels[s], dtype=torch.float32) for s in splits}
     model = PathCNN(**settings)
     initial = model.conv.weight.detach().clone()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=config.LEARNING_RATE, weight_decay=config.WEIGHT_DECAY)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=parameters.get("learning_rate", config.LEARNING_RATE),
+                                  weight_decay=config.WEIGHT_DECAY)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=config.LR_FACTOR, patience=config.LR_PATIENCE)
     positives = sum(train_labels)
     # Weighting the rarer class keeps a skewed corpus from teaching "always predict the majority".
@@ -225,12 +264,11 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
     loss_function = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     best_loss, best_epoch, best_state, stale = float("inf"), 0, None, 0
     best_key, best_auc = None, float("nan")  # Keys compare as "larger is better".
-    by_auc = config.CHECKPOINT_BY == "auc"
     history, started, stopped_early = [], time.monotonic(), False
     if not quiet:
         ui.info(f"Training on {len(train_labels)} paths ({positives} positive"
                 + (f", incl. {len(feedback)} from your feedback" if feedback else "")
-                + f"), validating on {len(labels['validation'])}, testing on {len(labels['test'])}; seed {seed}"
+                + f"), validating on {len(labels['validation'])}; seed {seed}"
                 + (" [SHUFFLED-LABEL CONTROL]" if shuffle_labels else "")
                 + (" [+ metadata features]" if use_metadata else ""))
         print(ui.style(f"{'epoch':>5}  {'':22}  {'train':>7}  {'valid':>7}  {'val AUC':>7}  {'val F1':>6}  {'lr':>8}", "bold"))
@@ -243,7 +281,7 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
                 paths = [augment_path(p, rng) for p in paths]
             train_extra = extras(train_records, paths)
             tensors = (encode(paths), train_extra, y_train) if use_metadata else (encode(paths), y_train)
-            loader = DataLoader(TensorDataset(*tensors), batch_size=config.BATCH_SIZE, shuffle=True)
+            loader = DataLoader(TensorDataset(*tensors), batch_size=batch_size, shuffle=True)
             model.train()
             total = 0.0
             for batch in loader:
@@ -255,8 +293,8 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
                     nn.utils.clip_grad_norm_(model.parameters(), config.GRADIENT_CLIP)
                 optimizer.step()  # Update embedding, convolution and output weights.
                 total += loss.item() * len(batch_y)
-            validation_loss = mean_loss(model, x["validation"], y["validation"], loss_function, config.BATCH_SIZE, extra["validation"])
-            epoch_scores = predict_scores(model, x["validation"], config.BATCH_SIZE, extra["validation"])
+            validation_loss = mean_loss(model, x["validation"], y["validation"], loss_function, batch_size, extra["validation"])
+            epoch_scores = predict_scores(model, x["validation"], batch_size, extra["validation"])
             validation_f1 = metrics(labels["validation"], [int(s >= 0.5) for s in epoch_scores])["f1"]
             validation_auc = roc_auc(labels["validation"], epoch_scores)
             learning_rate = optimizer.param_groups[0]["lr"]
@@ -266,7 +304,7 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
             history.append(record)
             # Ranking quality (AUC) is what the scanner relies on and is less noisy than log-loss,
             # which punishes confident mistakes on unseen families even when the ordering is good.
-            key = (round(validation_auc, 3), -validation_loss) if by_auc else (-validation_loss,)
+            key = validation_key(validation_auc, validation_loss)
             improved = best_key is None or key > best_key
             if improved:
                 best_key, best_loss, best_auc, best_epoch, stale = key, validation_loss, validation_auc, epoch, 0
@@ -287,30 +325,40 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
         stopped_early = True
         if not quiet:
             ui.warn("Interrupted; keeping the best checkpoint found so far.")
+    if best_state is None and validation_only and cancel is not None and cancel.is_set():
+        return None
     if best_state is None:
         raise RuntimeError("Training stopped before any epoch finished")
+    if validation_only:
+        return dict(best_validation_loss=best_loss, best_validation_auc=best_auc)
     model.load_state_dict(best_state)
     weight_change = (initial - model.conv.weight.detach()).abs().max().item()
     # Calibration and threshold use validation data only; the test set is touched exactly once.
-    validation_logits = predict_logits(model, x["validation"], extra["validation"], config.BATCH_SIZE)
+    validation_logits = predict_logits(model, x["validation"], extra["validation"], batch_size)
     temperature = fit_temperature(validation_logits, labels["validation"]) if config.CALIBRATE_SCORES else 1.0
     validation_scores = torch.sigmoid(validation_logits / temperature).tolist()
     tuned, tuned_score = tune_threshold(labels["validation"], validation_scores, config.THRESHOLD_F_BETA)
     threshold = tuned if config.AUTO_TUNE_THRESHOLD else config.PREDICTION_THRESHOLD
-    test_logits = predict_logits(model, x["test"], extra["test"], config.BATCH_SIZE)
+    test_logits = predict_logits(model, x["test"], extra["test"], batch_size)
     test_scores = torch.sigmoid(test_logits / temperature).tolist()
     test_predictions = [int(s >= threshold) for s in test_scores]
     results = metrics(labels["test"], test_predictions)
     at_default = metrics(labels["test"], [int(s >= 0.5) for s in test_scores])
     test_positive_rate = sum(labels["test"]) / max(1, len(labels["test"]))
+    pr, recall_at_k, average_precision = ranking_curves(labels["test"], test_scores)
+    keyword_baseline = metrics(labels["test"], [keyword_prediction(r["path"]) for r in data["test"]])
     uncalibrated_ece, _ = calibration_error(labels["test"], torch.sigmoid(test_logits).tolist())
     ece, reliability = calibration_error(labels["test"], test_scores)
     family_names = {i: template for i, (template, _) in enumerate(build_families())}
     results.update(auc=roc_auc(labels["test"], test_scores), threshold=threshold, temperature=temperature,
+                   precision_recall=pr, recall_at_k=recall_at_k, average_precision=average_precision,
+                   test_positive_rate=test_positive_rate, keyword_baseline=keyword_baseline,
+                   parameters=dict(settings, batch_size=batch_size,
+                                   learning_rate=parameters.get("learning_rate", config.LEARNING_RATE)),
                    calibration_error=ece, uncalibrated_calibration_error=uncalibrated_ece, reliability=reliability,
                    errors=error_analysis(data["test"], labels["test"], test_predictions, family_names),
                    f1_at_0_5=at_default["f1"], tuned_validation_fbeta=tuned_score,
-                   test_loss=mean_loss(model, x["test"], y["test"], loss_function, config.BATCH_SIZE, extra["test"]),
+                   test_loss=mean_loss(model, x["test"], y["test"], loss_function, batch_size, extra["test"]),
                    baseline_all_positive_f1=2 * test_positive_rate / (1 + test_positive_rate) if test_positive_rate else 0.0,
                    max_conv_weight_change=weight_change, history=history, test_examples=len(labels["test"]),
                    seed=seed, best_epoch=best_epoch, best_validation_loss=best_loss, best_validation_auc=best_auc,
@@ -368,11 +416,46 @@ def report(results):
         print("Add training families that separate these words by content to reduce such mistakes.")
 
 
-def train(epochs=None, seed=None, on_epoch=None, cancel=None):
+def validation_key(auc, loss):
+    if config.CHECKPOINT_BY == "auc" and auc == auc:
+        return round(auc, 3), -loss
+    return (-loss,)
+
+
+def train(epochs=None, seed=None, on_epoch=None, cancel=None, parameters=None, auto_tune=False, on_trial=None):
     config.OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
     ui.heading("Training the path CNN")
-    results = run_training(seed if seed is not None else config.RANDOM_SEED,
-                           epochs or config.EPOCHS, config.OUTPUT_DIRECTORY / "model.pt", on_epoch=on_epoch, cancel=cancel)
+    seed = config.RANDOM_SEED if seed is None else seed
+    epochs = epochs or config.EPOCHS
+    data = load_dataset() if auto_tune else None
+    if auto_tune:
+        base = dict(parameters or {})
+        rate = base.get("learning_rate", config.LEARNING_RATE)
+        filters = base.get("num_filters", config.NUM_FILTERS)
+        dropout = base.get("dropout_rate", config.DROPOUT_RATE)
+        candidates = [base, dict(base, learning_rate=rate / 2),
+                      dict(base, num_filters=filters // 2 if filters > 1 else 2),
+                      dict(base, dropout_rate=0.35 if dropout < 0.3 else 0.15)]
+        best = None
+        for index, candidate in enumerate(candidates, 1):
+            if cancel is not None and cancel.is_set():
+                return None
+            if on_trial:
+                on_trial(index, len(candidates))
+            trial = run_training(seed, epochs, quiet=True, data=data, cancel=cancel,
+                                 parameters=candidate, validation_only=True)
+            if cancel is not None and cancel.is_set():
+                return None
+            auc, loss = trial["best_validation_auc"], trial["best_validation_loss"]
+            key = validation_key(auc, loss)
+            print(f"Trial {index}/{len(candidates)}  validation AUC {auc:.3f}  loss {loss:.4f}")
+            if best is None or key > best:
+                parameters, best = candidate, key
+        print(f"Training with selected settings: {parameters or 'config defaults'}")
+    if cancel is not None and cancel.is_set():
+        return None
+    results = run_training(seed, epochs, config.OUTPUT_DIRECTORY / "model.pt", data=data,
+                           on_epoch=on_epoch, cancel=cancel, parameters=parameters)
     (config.OUTPUT_DIRECTORY / "training_metrics.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     report(results)
     ui.ok(f"Saved {config.OUTPUT_DIRECTORY / 'model.pt'}")

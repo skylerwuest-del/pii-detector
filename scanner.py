@@ -155,11 +155,43 @@ class Navigator:
         return lines
 
 
-def common_places():
-    """Existing well-known user folders: handy starting points for a scan."""
+def quick_pick_folders():
+    """Find existing user folders, including Windows shell redirects."""
     home = Path.home()
-    names = ("Documents", "Downloads", "Desktop", "Pictures", "OneDrive")
-    return [home / name for name in names if (home / name).is_dir()]
+    shell_names = {"Documents": "Personal", "Downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+                   "Desktop": "Desktop", "Pictures": "My Pictures"}
+    redirects = {}
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+                for name, registry_name in shell_names.items():
+                    try:
+                        value, _ = winreg.QueryValueEx(key, registry_name)
+                    except OSError:
+                        continue
+                    if isinstance(value, str) and value:
+                        redirects[name] = Path(os.path.expandvars(value))
+        except OSError:
+            pass
+    folders = {}
+    for name in shell_names:
+        for candidate in (redirects.get(name), home / name):
+            if candidate and candidate.is_absolute() and candidate.is_dir() and not is_link(candidate):
+                folders[name] = candidate
+                break
+    one_drive = [Path(os.environ[name]) for name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
+                 if os.environ.get(name)]
+    for candidate in [*one_drive, home / "OneDrive", *sorted(home.glob("OneDrive - *"))]:
+        if candidate.is_absolute() and candidate.is_dir() and not is_link(candidate):
+            folders["OneDrive"] = candidate
+            break
+    return folders
+
+
+def common_places():
+    """Existing well-known user folders for the terminal navigator."""
+    return list(quick_pick_folders().values())
 
 
 def enumerate_files(root, excluded=(), stats=None):

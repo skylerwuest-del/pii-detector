@@ -13,6 +13,7 @@ import csv
 import datetime
 import io
 import json
+import math
 import os
 import queue
 import subprocess
@@ -22,7 +23,7 @@ import traceback
 import webbrowser
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, font, messagebox
 import config
 import gui_charts as charts
 
@@ -171,17 +172,24 @@ class Card(ttk.Frame):
 
 
 def make_tree(master, columns, widths, height=10):
-    """Treeview with scrollbar; columns: [(id, heading)]; clicking a heading sorts."""
+    """Sortable table with scrolling in both directions."""
     frame = ttk.Frame(master)
     tree = ttk.Treeview(frame, columns=[c for c, _ in columns], show="headings", height=height)
+    heading_font = font.Font(root=master, font=charts.FONT_TITLE)
     for (column, heading), width in zip(columns, widths):
         tree.heading(column, text=heading, command=lambda c=column: sort_tree(tree, c))
-        tree.column(column, width=width, stretch=column in ("path", "file", "original", "folder", "detail"),
+        minimum = heading_font.measure(heading) + 16
+        tree.column(column, width=max(width, minimum), minwidth=minimum,
+                    stretch=column in ("path", "file", "original", "folder", "detail", "method"),
                     anchor="e" if column in ("rank", "score", "files", "flagged", "mean", "max", "count") else "w")
     scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=scroll.set)
-    tree.pack(side="left", fill="both", expand=True)
-    scroll.pack(side="right", fill="y")
+    horizontal = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+    tree.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+    frame.columnconfigure(0, weight=1)
+    frame.rowconfigure(0, weight=1)
+    tree.grid(row=0, column=0, sticky="nsew")
+    scroll.grid(row=0, column=1, sticky="ns")
+    horizontal.grid(row=1, column=0, sticky="ew")
     return frame, tree
 
 
@@ -208,6 +216,7 @@ class ResultsView(ttk.Frame):
         self.app, self.full = app, full
         self.offset = 0
         self.paths = {}  # table row id -> absolute path
+        self.verified_paths = {}
         cards = ttk.Frame(self)
         cards.pack(fill="x", pady=(0, 8))
         self.cards = {}
@@ -248,12 +257,12 @@ class ResultsView(ttk.Frame):
                                              ("readable", "Readable"), ("change", "Change")],
                                       [44, 70, 70, 380, 70, 70], height=9)
         table.pack(fill="both", expand=True, pady=(6, 0))
-        self.table.bind("<Double-1>", lambda e: self.open_selected(self.table, "path"))
+        self.table.bind("<Double-1>", lambda e: self.open_selected(self.table))
         more = ttk.Frame(left)
         more.pack(fill="x", pady=4)
         ttk.Button(more, text="Load more", command=self.load_more).pack(side="left")
-        ttk.Button(more, text="Open file", command=lambda: self.open_selected(self.table, "path")).pack(side="left", padx=4)
-        ttk.Button(more, text="Open folder", command=lambda: self.open_selected(self.table, "path", folder=True)).pack(side="left")
+        ttk.Button(more, text="Open file", command=lambda: self.open_selected(self.table)).pack(side="left", padx=4)
+        ttk.Button(more, text="Open folder", command=lambda: self.open_selected(self.table, folder=True)).pack(side="left")
         ttk.Button(more, text="HTML report", command=self.report).pack(side="right")
 
         ttk.Label(left, text="Content verification (counts only; matched values are never shown)",
@@ -261,7 +270,7 @@ class ResultsView(ttk.Frame):
         verify, self.verify = make_tree(left, [("severity", "Severity"), ("file", "File"), ("detail", "Indicators"),
                                                ("score", "Score")], [90, 330, 260, 70], height=7)
         verify.pack(fill="both", expand=True)
-        self.verify.bind("<Double-1>", lambda e: self.open_selected(self.verify, "file"))
+        self.verify.bind("<Double-1>", lambda e: self.open_selected(self.verify))
 
         tabs = ttk.Notebook(right)
         tabs.pack(fill="both", expand=True, padx=(8, 0))
@@ -359,6 +368,7 @@ class ResultsView(ttk.Frame):
 
     def show_verification(self, results):
         self.verify.delete(*self.verify.get_children())
+        self.verified_paths.clear()
         totals = {}
         verified = 0
         for index, (candidate, result) in enumerate(results):
@@ -371,18 +381,23 @@ class ResultsView(ttk.Frame):
             for name, n in counts.items():
                 totals[name] = totals.get(name, 0) + n
             detail = ", ".join(f"{k} x{v}" for k, v in counts.items()) or result["status"]
-            self.verify.insert("", "end", iid=f"v{index}", values=(severity, candidate["path"], detail, f"{candidate['score']:.4f}"))
+            item = f"v{index}"
+            path = Path(candidate["path"])
+            root = Path(candidate["root"]) if candidate.get("root") else None
+            display = path.relative_to(root).as_posix() if root and path.is_relative_to(root) and not self.full else str(path)
+            self.verified_paths[item] = path
+            self.verify.insert("", "end", iid=item, values=(severity, display, detail, f"{candidate['score']:.4f}"))
         self.cards["verified"].set(f"{verified} of {len(results)}" if results else "not run")
         ranked = sorted(totals.items(), key=lambda kv: -kv[1])
         self.indicators.set_data(ranked, details=[f"{k}: {v:,} occurrences" for k, v in ranked])
 
-    def open_selected(self, tree, column, folder=False):
+    def open_selected(self, tree, folder=False):
         selection = tree.selection()
         if not selection:
             messagebox.showinfo(APP_TITLE, "Select a row first.")
             return
         item = selection[0]
-        path = self.paths.get(item) if tree is self.table else tree.set(item, column)
+        path = self.paths.get(item) if tree is self.table else self.verified_paths.get(item)
         if not path:
             return
         target = Path(path).parent if folder else Path(path)
@@ -419,11 +434,12 @@ class ScanTab(ttk.Frame):
         places = ttk.Frame(self)
         places.pack(fill="x", pady=(6, 0))
         ttk.Label(places, text="Quick picks:", style="Muted.TLabel").pack(side="left")
-        from scanner import common_places
-        for place in [config.TEST_DIRECTORY] + common_places():
-            name = "Synthetic demo" if place == config.TEST_DIRECTORY else place.name
+        from scanner import quick_pick_folders
+        ttk.Button(places, text="Synthetic demo", style="Link.TButton",
+                   command=self.pick_demo).pack(side="left", padx=2)
+        for name, place in quick_pick_folders().items():
             ttk.Button(places, text=name, style="Link.TButton",
-                       command=lambda p=place: self.folder.set(str(p))).pack(side="left", padx=2)
+                       command=lambda p=place: self.pick_folder(p)).pack(side="left", padx=2)
 
         options = ttk.Frame(self)
         options.pack(fill="x", pady=8)
@@ -445,6 +461,7 @@ class ScanTab(ttk.Frame):
         self.progress.pack(side="left", padx=12)
         self.status = ttk.Label(actions, text="", style="Muted.TLabel")
         self.status.pack(side="left")
+        self.folder.trace_add("write", self.folder_changed)
 
         self.results = ResultsView(self, app, full=False)
         self.results.pack(fill="both", expand=True, pady=(10, 0))
@@ -453,12 +470,37 @@ class ScanTab(ttk.Frame):
     def update_buttons(self):
         self.scan_button.configure(state="normal" if self.authorized.get() else "disabled")
 
+    def folder_changed(self, *_):
+        self.authorized.set(False)
+        self.update_buttons()
+        self.status.configure(text="")
+
+    def pick_folder(self, path):
+        from scanner import safe_path
+        try:
+            path = safe_path(path, path)
+            if not path.is_dir():
+                raise ValueError(f"Folder unavailable: {path}")
+        except (OSError, ValueError) as error:
+            messagebox.showerror(APP_TITLE, str(error))
+            return
+        self.folder.set(str(path))
+        self.status.configure(text="Folder selected. Confirm access, then click Scan.")
+
+    def pick_demo(self):
+        from generate_data import generate_demo
+        if not config.TEST_DIRECTORY.exists():
+            try:
+                generate_demo()
+            except OSError as error:
+                messagebox.showerror(APP_TITLE, f"Could not create the synthetic demo. {error}")
+                return
+        self.pick_folder(config.TEST_DIRECTORY)
+
     def browse(self):
         chosen = filedialog.askdirectory(initialdir=self.folder.get() or str(Path.home()), title="Choose a folder to scan")
         if chosen:
-            self.folder.set(chosen)
-            self.authorized.set(False)  # A new folder needs a new authorization.
-            self.update_buttons()
+            self.pick_folder(chosen)
 
     def root(self):
         from scanner import safe_path
@@ -827,7 +869,8 @@ class ModelTab(ttk.Frame):
         top = ttk.Frame(self)
         top.pack(fill="x")
         self.status = ttk.Label(top, text="", style="Bold.TLabel")
-        self.status.pack(side="left")
+        self.status.pack(fill="x")
+        top.bind("<Configure>", lambda event: self.status.configure(wraplength=event.width))
         cards = ttk.Frame(self)
         cards.pack(fill="x", pady=8)
         self.cards = {}
@@ -840,25 +883,47 @@ class ModelTab(ttk.Frame):
         actions = ttk.Frame(self)
         actions.pack(fill="x")
         ttk.Button(actions, text="Generate data and retrain", style="Accent.TButton", command=self.retrain).pack(side="left")
-        ttk.Label(actions, text="epochs").pack(side="left", padx=(10, 4))
-        self.epochs = tk.IntVar(value=config.EPOCHS)
-        ttk.Spinbox(actions, from_=1, to=500, textvariable=self.epochs, width=5).pack(side="left")
-        ttk.Separator(actions, orient="vertical").pack(side="left", fill="y", padx=12)
-        ttk.Label(actions, text="Learning checks:").pack(side="left")
-        ttk.Button(actions, text="Shuffled-label control", command=self.control).pack(side="left", padx=4)
-        self.seeds = tk.IntVar(value=5)
-        ttk.Button(actions, text="Seed study", command=self.seed_study).pack(side="left", padx=(4, 2))
-        ttk.Spinbox(actions, from_=2, to=20, textvariable=self.seeds, width=3).pack(side="left")
-        ttk.Button(actions, text="Hyperparameter sweep", command=self.sweep).pack(side="left", padx=4)
-        self.progress = ttk.Progressbar(actions, mode="determinate", length=160)
+        ttk.Button(actions, text="Auto-tune and retrain", command=lambda: self.retrain(auto_tune=True)).pack(side="left", padx=6)
+        self.progress = ttk.Progressbar(actions, mode="determinate", length=120)
         self.progress.pack(side="right")
 
-        grid = ttk.Frame(self)
-        grid.pack(fill="both", expand=True, pady=(10, 0))
-        for column in range(3):
-            grid.columnconfigure(column, weight=1, uniform="charts")
-        for row in range(2):
-            grid.rowconfigure(row, weight=1)
+        settings = ttk.Frame(self)
+        settings.pack(fill="x", pady=(6, 0))
+        ttk.Label(settings, text="Epochs").pack(side="left", padx=(0, 4))
+        self.epochs = tk.IntVar(value=config.EPOCHS)
+        ttk.Spinbox(settings, from_=1, to=500, textvariable=self.epochs, width=5).pack(side="left")
+        self.parameters = {}
+        for key, label, value, parser, low, high in (
+            ("learning_rate", "Learning rate", config.LEARNING_RATE, float, 1e-8, 1),
+            ("num_filters", "Filters", config.NUM_FILTERS, int, 1, 512),
+            ("dropout_rate", "Dropout", config.DROPOUT_RATE, float, 0, 0.99),
+            ("batch_size", "Batch size", config.BATCH_SIZE, int, 1, 1024),
+        ):
+            variable = tk.StringVar(value=str(value))
+            self.parameters[key] = (variable, label, parser, low, high)
+            ttk.Label(settings, text=label).pack(side="left", padx=(12, 4))
+            ttk.Entry(settings, textvariable=variable, width=8).pack(side="left")
+
+        views = ttk.Notebook(self)
+        views.pack(fill="both", expand=True, pady=(10, 0))
+        evaluation = ttk.Frame(views)
+        grid = ttk.Frame(views)
+        checks = ttk.Frame(views)
+        views.add(evaluation, text="Evaluation")
+        views.add(grid, text="Training and diagnostics")
+        views.add(checks, text="Learning checks")
+        self.views, self.evaluation_view, self.training_view = views, evaluation, grid
+        for panel in (grid, evaluation):
+            for index in range(2):
+                panel.columnconfigure(index, weight=1, uniform="charts")
+                panel.rowconfigure(index, weight=1, uniform="charts")
+        check_actions = ttk.Frame(checks)
+        check_actions.pack(fill="x", pady=6)
+        ttk.Button(check_actions, text="Shuffled-label control", command=self.control).pack(side="left", padx=4)
+        self.seeds = tk.IntVar(value=5)
+        ttk.Button(check_actions, text="Seed study", command=self.seed_study).pack(side="left", padx=(4, 2))
+        ttk.Spinbox(check_actions, from_=2, to=20, textvariable=self.seeds, width=3).pack(side="left")
+        ttk.Button(check_actions, text="Hyperparameter sweep", command=self.sweep).pack(side="left", padx=4)
         theme = app.theme
         self.loss = charts.LineChart(grid, title="Loss per epoch", subtitle="lower is better; dashed line = epoch kept",
                                      x_label="epoch", theme=theme, height=230)
@@ -866,22 +931,41 @@ class ModelTab(ttk.Frame):
                                     x_label="epoch", y_range=(0.5, 1.0), theme=theme, height=230)
         self.reliability = charts.ReliabilityChart(grid, title="Calibration (test)",
                                                    subtitle="dot size = paths in the score band", theme=theme, height=230)
-        self.confusion = charts.ConfusionChart(grid, title="Test outcomes", subtitle="held-out path families",
+        self.confusion = charts.ConfusionChart(evaluation, title="Confusion matrix", subtitle="Held-out paths at the saved threshold",
                                                theme=theme, height=230)
+        self.pr = charts.RankingChart(evaluation, title="Precision–recall curve", x_label="Recall",
+                                      y_label="Precision", theme=theme)
+        self.recall_at_k = charts.RankingChart(evaluation, title="Recall@K", x_label="Paths reviewed (K)",
+                                               y_label="Recall", integer_x=True, theme=theme)
+        self.recall_at_k.subtitle = "Expected recall when scores tie at the review cutoff"
+        baseline = ttk.Frame(evaluation, padding=12)
+        ttk.Label(baseline, text="Keyword baseline comparison", style="Bold.TLabel").pack(anchor="w")
+        self.baseline_status = ttk.Label(baseline, style="Muted.TLabel")
+        self.baseline_status.pack(anchor="w", pady=(2, 8))
+        baseline.bind("<Configure>", lambda event: self.baseline_status.configure(wraplength=max(100, event.width - 24)))
+        table, self.baseline = make_tree(baseline, [("method", "Method"), ("precision", "Precision"),
+                                                    ("recall", "Recall"), ("f1", "F1")], [120, 75, 65, 60], height=2)
+        table.pack(fill="x")
+        baseline.grid(row=1, column=1, sticky="nsew", padx=4, pady=4)
         self.errors = charts.BarChart(grid, title="Where mistakes come from", subtitle="test mistakes per path family",
                                       theme=theme, height=230, max_bars=8)
-        self.experiment = charts.BarChart(grid, title="Learning checks", subtitle="run a check above",
+        self.experiment = charts.BarChart(checks, title="Learning checks", subtitle="run a check above",
                                           theme=theme, height=230, value_format=lambda v: f"{v:.3f}", max_bars=12)
-        for chart, (row, column) in zip((self.loss, self.auc, self.reliability, self.confusion, self.errors, self.experiment),
-                                        [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]):
-            chart.grid(row=row, column=column, sticky="nsew", padx=4, pady=4)
-            app.charts.append(chart)
+        self.experiment.pack(fill="both", expand=True, padx=4, pady=4)
+        for panel_charts in ((self.confusion, self.pr, self.recall_at_k),
+                             (self.loss, self.auc, self.reliability, self.errors)):
+            for index, chart in enumerate(panel_charts):
+                chart.grid(row=index // 2, column=index % 2, sticky="nsew", padx=4, pady=4)
+                app.charts.append(chart)
+        app.charts.append(self.experiment)
         self.empty_messages()
         self.load()
 
     def empty_messages(self):
         for chart in (self.loss, self.auc, self.reliability, self.confusion, self.errors):
             chart.empty_text = "Train the model to see this chart"
+        for chart in (self.pr, self.recall_at_k):
+            chart.empty_text = "Retrain to calculate this curve"
         self.experiment.empty_text = "Shuffled-label control, seed study or sweep"
 
     def load(self):
@@ -890,6 +974,10 @@ class ModelTab(ttk.Frame):
             m = json.loads((config.OUTPUT_DIRECTORY / "training_metrics.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             m = None
+        self.baseline.delete(*self.baseline.get_children())
+        self.baseline_status.configure(text="Retrain to compare on held-out paths.")
+        self.pr.set_data(None)
+        self.recall_at_k.set_data(None)
         if not checkpoint.is_file() or not m:
             self.status.configure(text="No trained model yet. Press 'Generate data and retrain' (about a minute).")
             for card in self.cards.values():
@@ -909,6 +997,15 @@ class ModelTab(ttk.Frame):
         self.show_history(m["history"], m["best_epoch"] - 1)
         self.reliability.set_data(m.get("reliability"))
         self.confusion.set_data(m.get("confusion"))
+        average_precision = m.get("average_precision")
+        self.pr.subtitle = (f"Average precision {average_precision:.3f} · Dashed line shows PII prevalence"
+                            if average_precision is not None else "")
+        self.pr.set_data(m.get("precision_recall"), reference=m.get("test_positive_rate"))
+        self.recall_at_k.set_data(m.get("recall_at_k"))
+        if "keyword_baseline" in m:
+            self.baseline_status.configure(text="Both methods use the same held-out paths. The baseline flags whole keywords.")
+            for label, results in (("CNN", m), ("Keywords", m["keyword_baseline"])):
+                self.baseline.insert("", "end", values=(label, *(f"{results[key]:.3f}" for key in ("precision", "recall", "f1"))))
         families = (m.get("errors") or {}).get("families", [])[:8]
         self.errors.set_data([(f["family"].replace("{id}", "*"), f["false_alarms"] + f["missed"]) for f in families],
                              details=[f"{f['family']}\ntrue label: {'PII' if f['label'] else 'benign'}\n"
@@ -920,15 +1017,32 @@ class ModelTab(ttk.Frame):
                            marker_x=best_index)
         self.auc.set_data([("validation AUC", [h.get("validation_auc", 0) for h in history])], marker_x=best_index)
 
-    def retrain(self, then=None):
+    def retrain(self, then=None, auto_tune=False):
+        try:
+            epochs = self.epochs.get()
+            if not 1 <= epochs <= 500:
+                raise ValueError
+        except (tk.TclError, ValueError):
+            messagebox.showerror(APP_TITLE, "Epochs must be a whole number from 1 to 500.")
+            return
+        parameters = {}
+        for key, (variable, label, parser, low, high) in self.parameters.items():
+            try:
+                value = parser(variable.get())
+                if not math.isfinite(value) or not low <= value <= high:
+                    raise ValueError
+            except (ValueError, OverflowError):
+                messagebox.showerror(APP_TITLE, f"{label} must be between {low:g} and {high:g}.")
+                return
+            parameters[key] = value
         if (config.OUTPUT_DIRECTORY / "model.pt").is_file() and not messagebox.askyesno(
                 APP_TITLE, "Retraining replaces the saved model. Continue?"):
             return
-        try:
-            epochs = max(1, int(self.epochs.get()))
-        except (tk.TclError, ValueError):
-            epochs = config.EPOCHS
+        if self.app.worker.busy:
+            messagebox.showinfo(APP_TITLE, "Another task is still running. Wait for it or press Cancel.")
+            return
         self.live = []
+        self.views.select(self.training_view)
         self.progress.configure(maximum=epochs, value=0)
 
         def job(cancel):
@@ -936,10 +1050,19 @@ class ModelTab(ttk.Frame):
             from train import train
             generate()
             return train(epochs, on_epoch=lambda e, n, record, improved: self.app.worker.post(self.on_epoch, e, n, record),
-                         cancel=cancel)
+                         cancel=cancel, parameters=parameters, auto_tune=auto_tune,
+                         on_trial=lambda i, n: self.app.worker.post(self.status.configure,
+                                                                    dict(text=f"Auto-tuning trial {i} of {n}")))
 
-        def finished(_):
+        def finished(result):
             self.load()
+            if result is None:
+                return
+            self.progress.configure(value=epochs)
+            self.views.select(self.evaluation_view)
+            if auto_tune:
+                for key, (variable, *_) in self.parameters.items():
+                    variable.set(str(result["parameters"][key]))
             self.app.log("Training finished.\n")
             if then:
                 then()
@@ -1003,7 +1126,7 @@ class SettingsTab(ttk.Frame):
     def __init__(self, master, app):
         super().__init__(master, padding=16)
         self.app = app
-        ttk.Label(self, text="Scan options. Model and training settings stay in config.py (retrain after editing them).",
+        ttk.Label(self, text="Scan options. Open Models to edit training parameters.",
                   style="Muted.TLabel").grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
         self.vars = {}
         for row, name in enumerate(config.USER_SETTABLE, 1):
@@ -1106,7 +1229,7 @@ class App:
         self.model_tab = ModelTab(self.tabs, self)
         self.settings_tab = SettingsTab(self.tabs, self)
         for tab, label in ((self.scan_tab, "Scan a folder"), (self.full_tab, "Full computer"), (self.review_tab, "Review"),
-                           (self.model_tab, "Model"), (self.settings_tab, "Settings"), (log_frame, "Log")):
+                           (self.model_tab, "Models"), (self.settings_tab, "Settings"), (log_frame, "Log")):
             self.tabs.add(tab, text=label)
         self.apply_theme(theme)
         self.model_tab.load()
@@ -1210,7 +1333,8 @@ class App:
         s.configure("TNotebook", background=c["panel"], borderwidth=0)
         s.configure("TNotebook.Tab", background=c["panel"], foreground=c["muted"], padding=(14, 6))
         s.map("TNotebook.Tab", background=[("selected", c["surface"])], foreground=[("selected", c["text"])])
-        s.configure("Treeview", background=c["surface"], fieldbackground=c["surface"], foreground=c["text"], rowheight=22)
+        row_height = font.nametofont("TkDefaultFont", root=self.root).metrics("linespace") + 5
+        s.configure("Treeview", background=c["surface"], fieldbackground=c["surface"], foreground=c["text"], rowheight=row_height)
         s.configure("Treeview.Heading", background=c["panel"], foreground=c["text"], font=charts.FONT_TITLE)
         s.map("Treeview", background=[("selected", c["ramp"][1 if name == "light" else 3])],
               foreground=[("selected", c["text"] if name == "light" else "#ffffff")])
