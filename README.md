@@ -263,7 +263,7 @@ See official [PyTorch Conv1D documentation](https://docs.pytorch.org/docs/stable
 
 ## Manual model configuration
 
-The **Models** tab groups architecture, training, dataset, and classification settings. Defaults are in `config.py`. The training seed and the dataset seed are independently editable. The active dataset fingerprint is shown before each run. See [HYPERPARAMETERS.md](HYPERPARAMETERS.md) for the implementation, equations, and experiment workflow.
+**Models → Training** brings architecture, training, and classification controls together. Edit the dataset seed and split settings under **Dataset**. The active dataset fingerprint is shown before each run. See [HYPERPARAMETERS.md](HYPERPARAMETERS.md) for the defaults, equations, and experiment workflow.
 
 ## Ground truth, training and evidence of learning
 

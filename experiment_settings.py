@@ -6,12 +6,16 @@ import config
 FIELDS = {
     "NUM_FILTERS": ("Architecture", "Convolutional filters", "More filters learn more patterns and cost more compute."),
     "KERNEL_SIZE": ("Architecture", "Kernel size", "Wider windows see longer fragments and add weights."),
+    "STRIDE": ("Architecture", "Stride", "Larger steps evaluate fewer windows and can skip short patterns."),
+    "PADDING": ("Architecture", "Padding", "More zero padding adds windows at the edges of the encoded path."),
+    "MAX_PATH_LENGTH": ("Architecture", "Maximum path length", "Longer inputs retain more folder context and cost more memory."),
     "EMBEDDING_DIM": ("Architecture", "Embedding dimension", "Wider character vectors add capacity and memory use."),
     "DROPOUT_RATE": ("Architecture", "Dropout", "Higher rates regularize more and can suppress useful signals."),
     "EPOCHS": ("Training", "Epochs", "More passes cost time and can widen the validation loss gap."),
     "LEARNING_RATE": ("Training", "Learning rate", "Larger updates can move faster or oscillate."),
     "BATCH_SIZE": ("Training", "Batch size", "Larger batches use more memory and make fewer updates per epoch."),
     "WEIGHT_DECAY": ("Training", "Weight decay", "Higher decay shrinks weights more strongly."),
+    "RANDOM_SEED": ("Training", "Random seed", "Changes initialization, batch order, dropout, and augmentation."),
     "EARLY_STOPPING_PATIENCE": ("Training", "Early stopping patience", "Epochs without checkpoint improvement. Zero disables."),
     "USE_LR_SCHEDULER": ("Training", "Learning-rate scheduling", "Reduce the rate when validation loss plateaus."),
     "LR_PATIENCE": ("Training", "Scheduler patience", "Lower values react sooner to flat validation loss."),
@@ -20,7 +24,6 @@ FIELDS = {
     "PATH_FAMILIES": ("Dataset", "Unique path families", "More templates expand diversity and generation time."),
     "EXAMPLES_PER_FAMILY": ("Dataset", "Examples per family", "More variants expand the corpus without adding families."),
     "DATASET_SEED": ("Dataset", "Dataset seed", "Changes family assignment and generated samples when you regenerate."),
-    "RANDOM_SEED": ("Dataset", "Training seed", "Changes initialization, batch order, dropout, and augmentation."),
     "TRAIN_SPLIT": ("Dataset", "Training proportion", "A larger training share leaves fewer families for evaluation."),
     "VALIDATION_SPLIT": ("Dataset", "Validation proportion", "A larger share gives checkpoint selection more evidence."),
     "TEST_SPLIT": ("Dataset", "Test proportion", "A larger share gives final evaluation more evidence."),
@@ -86,10 +89,14 @@ def validate(values, dataset=False):
             if min(train, valid, size - train - valid) < 1:
                 raise ValueError("Each split needs at least one family per label. Adjust the proportions or family count.")
     else:
-        for key in ("NUM_FILTERS", "EMBEDDING_DIM", "BATCH_SIZE", "EPOCHS", "FEEDBACK_REPEAT"):
+        for key in ("NUM_FILTERS", "EMBEDDING_DIM", "BATCH_SIZE", "EPOCHS", "FEEDBACK_REPEAT",
+                    "KERNEL_SIZE", "STRIDE", "MAX_PATH_LENGTH"):
             if result[key] < 1:
                 raise ValueError(f"{FIELDS[key][1]} must be at least 1.")
-        limit("KERNEL_SIZE", 1, config.MAX_PATH_LENGTH + 2 * config.PADDING)
+        if result["PADDING"] < 0:
+            raise ValueError("Padding must be zero or greater.")
+        if result["KERNEL_SIZE"] > result["MAX_PATH_LENGTH"] + 2 * result["PADDING"]:
+            raise ValueError("Kernel size cannot exceed maximum path length plus twice the padding.")
         for key in ("DROPOUT_RATE", "AUGMENT_PROBABILITY", "PREDICTION_THRESHOLD"):
             limit(key, 0, 1)
         if result["DROPOUT_RATE"] == 1:

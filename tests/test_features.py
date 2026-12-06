@@ -327,7 +327,7 @@ class TrainingExtrasTests(Base):
         from experiment_settings import validate
 
         with self.assertRaisesRegex(ValueError, "Kernel size"):
-            validate({"KERNEL_SIZE": config.MAX_PATH_LENGTH + 2 * config.PADDING + 1})
+            validate({"KERNEL_SIZE": 9, "MAX_PATH_LENGTH": 8, "PADDING": 0})
         with self.assertRaisesRegex(ValueError, "sum to 1"):
             validate({"TRAIN_SPLIT": 0.80}, dataset=True)
         with self.assertRaisesRegex(ValueError, "family per label"):

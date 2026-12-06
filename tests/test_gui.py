@@ -141,6 +141,7 @@ class EngineHookTests(Base):
         active = self.checkpoint().read_bytes()
         with patch.object(train, "run_training", wraps=train.run_training) as run:
             first = train.train(1, parameters={"num_filters": 8, "batch_size": 16,
+                                               "stride": 2, "padding": 0, "max_path_length": 80,
                                                "auto_tune_threshold": False, "prediction_threshold": .42})
         self.assertEqual(run.call_count, 1)
         self.assertEqual(first["validation"]["parameters"]["batch_size"], 16)
@@ -158,7 +159,11 @@ class EngineHookTests(Base):
         self.assertEqual(get_run(second["id"])["evaluations"], {})
         self.assertEqual((self.output / "model.pt").read_bytes(), active)
         activate(first["id"])
-        self.assertEqual(Predictor(self.output / "model.pt").threshold, .42)
+        predictor = Predictor(self.output / "model.pt")
+        self.assertEqual(predictor.threshold, .42)
+        self.assertEqual(predictor.model.conv.stride, (2,))
+        self.assertEqual(predictor.model.conv.padding, (0,))
+        self.assertEqual(predictor.encoder.max_length, 80)
 
 
 @unittest.skipUnless(DISPLAY, "Tkinter display not available")
@@ -297,6 +302,8 @@ class GuiTests(Base):
 
     def test_model_tab_manual_workflow(self):
         tab = self.app.model_tab
+        self.assertEqual([tab.views.tab(page, "text") for page in tab.views.tabs()],
+                         ["Dataset", "Training", "Notes", "History", "Diagnostics", "Errors and baseline"])
         for key, value in (("PATH_FAMILIES", 24), ("EXAMPLES_PER_FAMILY", 2), ("EPOCHS", 2)):
             tab.parameters[key].set(str(value))
         tab.generate_dataset()

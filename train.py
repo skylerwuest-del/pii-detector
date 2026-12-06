@@ -234,9 +234,9 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
     torch.set_num_threads(config.NUM_THREADS)
     rng = random.Random(seed)
     data = data or load_dataset()
-    encoder = PathEncoder(config.CHARACTERS, config.MAX_PATH_LENGTH, config.STRIP_ACCENTS)
+    encoder = PathEncoder(config.CHARACTERS, selected["MAX_PATH_LENGTH"], config.STRIP_ACCENTS)
     settings = model_settings()
-    for name in ("embedding_dim", "kernel_size", "num_filters", "dropout_rate"):
+    for name in ("embedding_dim", "kernel_size", "num_filters", "dropout_rate", "stride", "padding"):
         settings[name] = selected[name.upper()]
     settings["num_extra_features"] = NUM_METADATA_FEATURES if selected["USE_METADATA_FEATURES"] else 0
     batch_size = selected["BATCH_SIZE"]
@@ -359,8 +359,7 @@ def run_training(seed, epochs, checkpoint=None, shuffle_labels=False, quiet=Fals
         parameters=dict(settings, batch_size=batch_size, learning_rate=selected["LEARNING_RATE"]),
         selected_settings=dict(selected, EPOCHS=epochs, RANDOM_SEED=seed,
                                GRADIENT_CLIP=config.GRADIENT_CLIP, NUM_THREADS=config.NUM_THREADS,
-                               MAX_PATH_LENGTH=config.MAX_PATH_LENGTH, STRIP_ACCENTS=config.STRIP_ACCENTS,
-                               CHARACTERS=config.CHARACTERS, STRIDE=config.STRIDE, PADDING=config.PADDING),
+                               STRIP_ACCENTS=config.STRIP_ACCENTS, CHARACTERS=config.CHARACTERS),
         seed=seed, best_epoch=best_epoch, best_validation_loss=best_loss, best_validation_auc=best_auc,
         epochs_run=len(history), stopped_early=stopped_early, interrupted=interrupted, shuffled_labels=shuffle_labels,
         feedback_examples=len(feedback), metadata_features=use_metadata,

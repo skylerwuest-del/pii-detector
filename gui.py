@@ -887,29 +887,41 @@ class ModelTab(ttk.Frame):
         self.views = ttk.Notebook(self)
         self.views.pack(fill="both", expand=True, pady=(8, 0))
         pages = {name: ttk.Frame(self.views, padding=8)
-                 for name in ("Architecture", "Training", "Dataset", "Classification", "Notes", "History", "Diagnostics",
+                 for name in ("Dataset", "Training", "Notes", "History", "Diagnostics",
                               "Errors and baseline")}
         for name, page in pages.items():
             self.views.add(page, text=name)
         self.training_view = pages["Diagnostics"]
         self.history_view = pages["History"]
         self.parameters = {}
-        self.parameter_help = {}
-        for section in ("Architecture", "Training", "Dataset", "Classification"):
-            page = pages[section]
-            page.columnconfigure(0, weight=1)
-            page.columnconfigure(1, weight=1)
-            self.parameter_help[section] = tk.StringVar(value="Select a field to see what it controls.")
-            ttk.Label(page, textvariable=self.parameter_help[section], wraplength=850).grid(
-                row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        indices = dict.fromkeys(self.parameter_help, 0)
+        help_by_tab = {}
+        for name, columns in (("Dataset", 2), ("Training", 3)):
+            page = pages[name]
+            for column in range(columns):
+                page.columnconfigure(column, weight=1)
+            help_by_tab[name] = tk.StringVar(value="Select a field to see what it controls.")
+            ttk.Label(page, textvariable=help_by_tab[name], wraplength=850).grid(
+                row=0, column=0, columnspan=columns, sticky="w", pady=(0, 8))
+        sections = {"Dataset": pages["Dataset"]}
+        for column, (section, title) in enumerate((
+            ("Architecture", "Model architecture"), ("Training", "Training configuration"),
+            ("Classification", "Classification"),
+        )):
+            frame = ttk.LabelFrame(pages["Training"], text=title, padding=8)
+            frame.grid(row=1, column=column, sticky="new", padx=(0, 6))
+            frame.columnconfigure(0, weight=1)
+            sections[section] = frame
+        indices = dict.fromkeys(sections, 0)
+        baseline = defaults()
         for key, (section, label, explanation) in FIELDS.items():
-            page = pages[section]
+            page = sections[section]
             index = indices[section]
             indices[section] += 1
             field = ttk.Frame(page, padding=(0, 2, 8, 2))
-            field.grid(row=1 + index // 2, column=index % 2, sticky="ew")
-            value = defaults()[key]
+            dataset_field = section == "Dataset"
+            row, column = (1 + index // 2, index % 2) if dataset_field else (index, 0)
+            field.grid(row=row, column=column, sticky="ew")
+            value = baseline[key]
             if isinstance(value, bool):
                 variable = tk.BooleanVar(value=value)
                 control = ttk.Checkbutton(field, text=label, variable=variable)
@@ -922,7 +934,8 @@ class ModelTab(ttk.Frame):
                 control.pack(side="left")
             help_text = f"{label}. {explanation}"
             for event in ("<Enter>", "<FocusIn>"):
-                control.bind(event, lambda _event, var=self.parameter_help[section], text=help_text: var.set(text))
+                help_var = help_by_tab["Dataset" if dataset_field else "Training"]
+                control.bind(event, lambda _event, var=help_var, text=help_text: var.set(text))
             self.parameters[key] = variable
         self.epochs = self.parameters["EPOCHS"]
         self.name = tk.StringVar()
