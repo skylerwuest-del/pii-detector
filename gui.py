@@ -489,12 +489,11 @@ class ScanTab(ttk.Frame):
 
     def pick_demo(self):
         from generate_data import generate_demo
-        if not config.TEST_DIRECTORY.exists():
-            try:
-                generate_demo()
-            except OSError as error:
-                messagebox.showerror(APP_TITLE, f"Could not create the synthetic demo. {error}")
-                return
+        try:
+            generate_demo()
+        except (OSError, ValueError) as error:
+            messagebox.showerror(APP_TITLE, f"Could not create the synthetic demo. {error}")
+            return
         self.pick_folder(config.TEST_DIRECTORY)
 
     def browse(self):

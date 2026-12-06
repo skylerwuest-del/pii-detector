@@ -217,7 +217,7 @@ outputs/quarantine/               Files moved by review, with manifest.json for 
 outputs/sweep.json                Written by `train.py --sweep`
 ```
 
-The small demo includes employees CSV, schedule text, meeting notes, config text, `.gitignore`, an unsupported file, misleading `personal_notes.txt` without PII, and generic `item.txt` with fictional PII. All examples use fictional names, reserved example email domains, example phone numbers and SSN-like strings. Never replace them with real personal data for class exercises.
+The demo resembles a student laptop, with Desktop clutter, Downloads, school and capstone projects, household bills, health forms, shipping confirmation text, game server files, and rehearsal notes. Try scanning `Documents/Projects/Capstone/Shared` before sharing it. It contains a filled volunteer roster, a blank copy of the same form, and an inventory with ordinary numeric IDs. Other examples include a duplicated résumé, a return label, an email receipt, and a utility statement. The data uses invented names and account numbers, reserved example email domains, and fictional phone numbers. The **Synthetic demo** button adds missing demo files to existing demo folders.
 
 ## Mode 1: controlled directory navigator
 

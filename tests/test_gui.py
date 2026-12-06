@@ -62,6 +62,27 @@ class EngineHookTests(Base):
         self.assertTrue((config.TEST_DIRECTORY / "Documents" / "employees.csv").is_file())
         self.assertFalse(config.DATA_DIRECTORY.exists())
 
+    def test_demo_populates_an_existing_tree_and_preserves_existing_files(self):
+        from generate_data import generate_demo
+        from inspection import inspect_file
+
+        root = config.TEST_DIRECTORY
+        existing = root / "Documents" / "personal_notes.txt"
+        existing.parent.mkdir(parents=True)
+        existing.write_text("Existing notes", encoding="utf-8")
+
+        generate_demo()
+        generate_demo()
+
+        self.assertEqual(existing.read_text(encoding="utf-8"), "Existing notes")
+        shared = root / "Documents" / "Projects" / "Capstone" / "Shared"
+        self.assertTrue(inspect_file(shared / "Volunteer sign-up.csv", root)["indicators"]["Phone"])
+        for filename in ("Volunteer sign-up - blank.csv", "Inventory.csv"):
+            result = inspect_file(shared / filename, root)
+            self.assertEqual(result["status"], "No supported PII indicators detected")
+        bill = root / "Documents" / "Household" / "Bills" / "Utility statement.txt"
+        self.assertTrue(inspect_file(bill, root)["indicators"]["Bank Account"])
+
     def test_scan_progress_callback_and_histogram(self):
         seen = []
         scan([self.root_dir], predictor=Predictor(self.checkpoint()), quiet=True,
@@ -148,12 +169,13 @@ class GuiTests(Base):
 
     def test_quick_picks_select_a_folder_and_reset_authorization(self):
         tab = self.app.scan_tab
+        config.TEST_DIRECTORY.mkdir()
         tab.folder.set(str(self.root_dir))
         tab.authorized.set(True)
         tab.update_buttons()
         tab.pick_demo()
         self.assertEqual(Path(tab.folder.get()), config.TEST_DIRECTORY)
-        self.assertTrue(config.TEST_DIRECTORY.is_dir())
+        self.assertTrue((config.TEST_DIRECTORY / "Downloads" / "Shopping" / "Return label.txt").is_file())
         self.assertFalse(tab.authorized.get())
         self.assertTrue(tab.scan_button.instate(["disabled"]))
         tab.pick_folder(self.root_dir)

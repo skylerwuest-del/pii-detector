@@ -2,6 +2,7 @@
 import json
 import random
 import config
+from scanner import safe_path
 
 # Families, not individual numbered files, are split. No template crosses splits.
 # Shared words are intentional: the CNN needs transferable character fragments.
@@ -114,16 +115,103 @@ def content_for(label, csv_file=False):
 
 
 def generate_demo():
-    """Create the small set of fictional files used by the scan demo."""
-    demo = {"Documents/employees.csv": content_for(1, True),
-            "Documents/personal_notes.txt": content_for(0), "Calendar/schedule.txt": content_for(1),
-            "Meeting Notes/summary.txt": content_for(0), "Misc/item.txt": content_for(1),
-            "settings/config.txt": content_for(0), "unsupported.bin": "synthetic only",
-            ".gitignore": "private/payroll.csv\ncontacts/\n"}
+    """Populate a fictional laptop, including demo folders created by older versions."""
+    resume = (
+        "Avery Rowan\navery.rowan@example.invalid | 202-555-0142\n\n"
+        "Projects\nBuilt a community garden inventory dashboard using Python and CSV exports.\n"
+    )
+    demo = {
+        "Desktop/This week.txt": "Submit the lab. Print the return label. Back up the capstone draft.\n",
+        "Desktop/To file/item.txt": "Pickup contact: Avery Rowan\nPhone: 202-555-0142\n",
+        "Desktop/To file/Printer setup.txt": "Use tray 2 for letter paper and print a test page.\n",
+        "Downloads/Job applications/Resume.txt": resume,
+        "Downloads/Job applications/Resume (1).txt": resume,
+        "Downloads/Job applications/Internship posting.txt": (
+            "Data internship\nWork with the operations team to maintain inventory reports.\n"
+        ),
+        "Downloads/Shopping/Return label.txt": (
+            "Return authorization: RET-40583\nFrom: Avery Rowan\n"
+            "100 Example Lane, Sample City, ZZ 00000\nPhone: 202-555-0142\n"
+        ),
+        "Downloads/Shopping/Order confirmation.eml": (
+            "From: receipts@example.invalid\nTo: avery.rowan@example.invalid\n"
+            "Subject: Your desk lamp order\n\nOrder ORD-48267019. Total: $32.50.\n"
+        ),
+        "Downloads/Shopping/Store flyer.txt": "Desk lamps and storage bins are on sale through Sunday.\n",
+        "Downloads/Manuals/Wireless mouse.txt": "Hold the pairing button for three seconds.\n",
+        "Documents/employees.csv": content_for(1, True),
+        "Documents/personal_notes.txt": "Try a larger planter and move the basil closer to the window.\n",
+        "Documents/School/History/Syllabus.txt": "Week 1: primary sources. Week 2: archival research.\n",
+        "Documents/School/History/Group contacts.csv": (
+            "name,email,phone\nAvery Rowan,avery.rowan@example.invalid,202-555-0142\n"
+            "Morgan Hale,morgan.hale@example.invalid,202-555-0138\n"
+        ),
+        "Documents/School/Language/Practice notes.txt": "bom dia = good morning\nboa noite = good evening\n",
+        "Documents/School/Logic/Truth tables.csv": "p,q,p_and_q\n1,1,1\n1,0,0\n0,1,0\n0,0,0\n",
+        "Documents/Projects/Capstone/Proposal.md": (
+            "# Garden inventory dashboard\nTrack shared tools and visualize weekly checkouts.\n"
+        ),
+        "Documents/Projects/Capstone/Shared/Meeting agenda.txt": (
+            "Review the prototype, assign data cleanup, and agree on the next milestone.\n"
+        ),
+        "Documents/Projects/Capstone/Shared/Volunteer sign-up - blank.csv": "name,email,phone,shift\n",
+        "Documents/Projects/Capstone/Shared/Volunteer sign-up.csv": (
+            "name,email,phone,shift\nMorgan Hale,morgan.hale@example.invalid,202-555-0138,Saturday AM\n"
+        ),
+        "Documents/Projects/Capstone/Shared/Inventory.csv": (
+            "item_id,item,quantity\n470035112,rake,4\n470035113,watering can,7\n"
+        ),
+        "Documents/Household/Bills/Utility statement.txt": (
+            "Sample City Utilities\nCustomer: Avery Rowan\nAccount number: 000000014207\n"
+            "Service address: 100 Example Lane, Sample City, ZZ 00000\nAmount due: $41.20\n"
+        ),
+        "Documents/Household/Bills/Payment log.csv": "month,confirmation_id,amount\nApril,48267019,41.20\n",
+        "Documents/Household/Budget.csv": "category,planned,actual\ngroceries,250,238.75\ntransit,60,52\n",
+        "Documents/Household/Recipes/Sheet pan dinner.txt": (
+            "Toss chickpeas, carrots and potatoes with oil. Roast at 425 F for 25 minutes.\n"
+        ),
+        "Documents/Health/Intake form - blank.txt": "Name:\nDate of birth:\nPhone:\nEmergency contact:\n",
+        "Documents/Health/Intake form.txt": (
+            "Name: Avery Rowan\nDate of birth: 2001-04-17\nPhone: 202-555-0142\n"
+            "Emergency contact: Morgan Hale, 202-555-0138\n"
+        ),
+        "Documents/Health/Appointment reminder.eml": (
+            "From: appointments@example.invalid\nTo: avery.rowan@example.invalid\n"
+            "Subject: Appointment reminder\n\nYour routine appointment is Tuesday at 9:30 a.m.\n"
+        ),
+        "Pictures/Screenshots/Shipping confirmation - copied text.txt": (
+            "Tracking reference: PKG-48267019\nShip to: Avery Rowan\n"
+            "100 Example Lane, Sample City, ZZ 00000\nDelivery contact: 202-555-0142\n"
+        ),
+        "Pictures/Screenshots/Photo editing notes.txt": "Crop to 4:3. Lower highlights and export a copy.\n",
+        "Games/Community Server/README.md": "# Community server\nBack up the world before changing settings.\n",
+        "Games/Community Server/server.cfg": "max_players=12\nview_distance=8\nworld_seed=842739015\n",
+        "Games/Community Server/Logs/latest.log": "[19:30:00] World loaded\n[20:10:00] Saved 160 chunks\n",
+        "Music/Rehearsal/Set list.txt": "1. Warm-up in G\n2. Evening instrumental\n3. Closing piano piece\n",
+        "Music/Rehearsal/Practice notes.txt": "Start at 72 BPM. Repeat measures 12 through 16.\n",
+        "Calendar/schedule.txt": content_for(1),
+        "Calendar/Public events.txt": "Saturday: library book sale. Sunday: park cleanup.\n",
+        "Meeting Notes/summary.txt": content_for(0),
+        "Misc/item.txt": content_for(1),
+        "settings/config.txt": content_for(0),
+        "unsupported.bin": "synthetic only",
+        ".gitignore": "private/payroll.csv\ncontacts/\n",
+    }
+    root = config.TEST_DIRECTORY
+    root.mkdir(parents=True, exist_ok=True)
+    safe_path(root, root)
     for relative, text in demo.items():
-        target = config.TEST_DIRECTORY / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        target = root / relative
+        parent = root
+        for part in target.relative_to(root).parts[:-1]:
+            parent /= part
+            parent.mkdir(exist_ok=True)
+            safe_path(parent, root)
+        try:
+            with target.open("x", encoding="utf-8") as handle:
+                handle.write(text)
+        except FileExistsError:
+            continue
 
 
 def generate():
