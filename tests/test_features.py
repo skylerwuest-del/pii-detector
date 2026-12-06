@@ -73,6 +73,43 @@ class Base(unittest.TestCase):
 
 
 class InspectionTests(Base):
+    def test_credential_indicators_report_counts_without_values(self):
+        from inference import write_inspection_report
+
+        values = ("avery_sandbox", "DemoOnly!Secret", "synthetic-key-0042")
+        expected = {"Password": 1, "Username": 1, "API Key": 1}
+        samples = {
+            ".env.local": 'DB_USERNAME={}\nDB_PASSWORD="{}"\nSEARCH_API_KEY={}\n',
+            "settings.json": '{{"username": "{}", "password": "{}", "apiKey": "{}"}}',
+            "accounts.csv": "username,password,api_key\n{},{},{}\n",
+        }
+        results = []
+        for filename, sample in samples.items():
+            with self.subTest(filename=filename):
+                path = self.root / filename
+                path.write_text(sample.format(*values), encoding="utf-8")
+                result = inspect_file(path, self.root)
+                self.assertEqual(result["counts"], expected)
+                self.assertEqual(result["severity"], "High")
+                results.append(({"path": path, "root": self.root, "score": 0.5}, result))
+
+        report = write_inspection_report(results).read_text(encoding="utf-8")
+        self.assertIn("Password=1;Username=1;API Key=1", report)
+        for value in values:
+            self.assertNotIn(value, repr(results))
+            self.assertNotIn(value, report)
+
+    def test_credential_templates_and_blank_fields_stay_quiet(self):
+        for filename, sample in {
+            ".env.example": "USERNAME=\nPASSWORD=changeme\nAPI_KEY=${SERVICE_API_KEY}\n",
+            "settings.json": '{"username": null, "password": "", "api_key": "<insert key>"}',
+            "accounts.tsv": "username\tpassword\tapi_key\n\t[redacted]\tyour_api_key_here\n",
+        }.items():
+            with self.subTest(filename=filename):
+                path = self.root / filename
+                path.write_text(sample, encoding="utf-8")
+                self.assertEqual(inspect_file(path, self.root)["counts"], {})
+
     def test_ssn_structure_and_label(self):
         self.assertEqual(count_indicators("ref 000-12-3456")["SSN"], 0)       # Impossible area, unlabeled.
         self.assertEqual(count_indicators("SSN: 000-12-3456")["SSN"], 1)      # Labeled: counted.

@@ -58,7 +58,7 @@ MAX_FILES_TO_SCAN = None  # Metadata limit; higher scans more; None removes the 
 INCLUDE_HIDDEN_FILES = True  # True includes hidden entries; False reduces coverage.
 SHOW_SCAN_PROGRESS = True  # True prints counters/time; False produces quieter output.
 INFERENCE_BATCH_SIZE = 64  # Paths per inference; higher uses more memory, lower has more overhead.
-SUPPORTED_EXTENSIONS = [".txt", ".csv", ".tsv", ".log", ".md", ".json", ".xml", ".ini", ".cfg", ".yaml", ".yml", ".gitignore",
+SUPPORTED_EXTENSIONS = [".txt", ".csv", ".tsv", ".log", ".md", ".json", ".xml", ".ini", ".cfg", ".yaml", ".yml", ".gitignore", ".env",
                         ".ics", ".vcf", ".eml", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt", ".msg", ".pdf", ".zip",
                         ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif"]  # .pdf needs pypdf; images need OCR (below).
 OCR_ENABLED = True  # Read text from images and scanned PDFs when pytesseract, Pillow and Tesseract are installed.

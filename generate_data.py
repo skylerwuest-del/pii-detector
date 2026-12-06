@@ -194,6 +194,12 @@ def generate_demo():
         "Meeting Notes/summary.txt": content_for(0),
         "Misc/item.txt": content_for(1),
         "settings/config.txt": content_for(0),
+        "settings/Local sandbox/.env.local": (
+            "# Fictional test credentials for the synthetic demo.\n"
+            "DEMO_USERNAME=avery_sandbox\nDEMO_PASSWORD=DemoOnly!NotARealPassword\n"
+            "DEMO_API_KEY=synthetic-demo-key-0042\n"
+        ),
+        "settings/Local sandbox/.env.example": "DEMO_USERNAME=\nDEMO_PASSWORD=changeme\nDEMO_API_KEY=your_api_key_here\n",
         "unsupported.bin": "synthetic only",
         ".gitignore": "private/payroll.csv\ncontacts/\n",
     }
