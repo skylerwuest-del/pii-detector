@@ -41,7 +41,10 @@ jobs:
           sudo apt-get install -y xvfb
           xvfb-run -a python -m unittest discover -s tests -v
       - name: Synthetic demo (never scans real drives)
-        run: python demo.py
+        run: |
+          python main.py generate
+          python -c "from train import train; from experiments import activate; run = train(epochs=2, name='CI smoke'); activate(run['id'])"
+          python demo.py
       - name: Command-line smoke test
         run: |
           python main.py scan synthetic_demo --top 3

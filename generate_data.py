@@ -1,8 +1,11 @@
 """Generate fictional contents first; label by the selected content, never by filename."""
 import json
 import random
+from uuid import uuid4
 import config
+from experiment_settings import validate
 from scanner import safe_path
+from synthetic_documents import write_sample
 
 # Families, not individual numbered files, are split. No template crosses splits.
 # Shared words are intentional: the CNN needs transferable character fragments.
@@ -125,6 +128,7 @@ def generate_demo():
         "Desktop/To file/item.txt": "Pickup contact: Avery Rowan\nPhone: 202-555-0142\n",
         "Desktop/To file/Printer setup.txt": "Use tray 2 for letter paper and print a test page.\n",
         "Downloads/Job applications/Resume.txt": resume,
+        "Downloads/Job applications/Resume.docx": resume,
         "Downloads/Job applications/Resume (1).txt": resume,
         "Downloads/Job applications/Internship posting.txt": (
             "Data internship\nWork with the operations team to maintain inventory reports.\n"
@@ -158,12 +162,19 @@ def generate_demo():
         "Documents/Projects/Capstone/Shared/Volunteer sign-up.csv": (
             "name,email,phone,shift\nMorgan Hale,morgan.hale@example.invalid,202-555-0138,Saturday AM\n"
         ),
+        "Documents/Projects/Capstone/Shared/Volunteer sign-up.xlsx": (
+            "Volunteer,Contact,Shift\nMorgan Hale,morgan.hale@example.invalid,Saturday AM\n"
+        ),
         "Documents/Projects/Capstone/Shared/Inventory.csv": (
             "item_id,item,quantity\n470035112,rake,4\n470035113,watering can,7\n"
         ),
         "Documents/Household/Bills/Utility statement.txt": (
             "Sample City Utilities\nCustomer: Avery Rowan\nAccount number: 000000014207\n"
             "Service address: 100 Example Lane, Sample City, ZZ 00000\nAmount due: $41.20\n"
+        ),
+        "Documents/Household/Bills/Utility statement.pdf": (
+            "Sample City Utilities\nCustomer: Avery Rowan\nAccount number: 000000014207\n"
+            "Phone: 202-555-0142\nAmount due: $41.20\n"
         ),
         "Documents/Household/Bills/Payment log.csv": "month,confirmation_id,amount\nApril,48267019,41.20\n",
         "Documents/Household/Budget.csv": "category,planned,actual\ngroceries,250,238.75\ntransit,60,52\n",
@@ -214,44 +225,62 @@ def generate_demo():
             parent.mkdir(exist_ok=True)
             safe_path(parent, root)
         try:
-            with target.open("x", encoding="utf-8") as handle:
-                handle.write(text)
+            write_sample(target, text)
         except FileExistsError:
             continue
 
 
-def generate():
-    proportions = [config.TRAIN_SPLIT, config.VALIDATION_SPLIT, config.TEST_SPLIT]
-    if min(proportions) <= 0 or abs(sum(proportions) - 1) > 1e-8:
-        raise ValueError("Positive split proportions must sum to 1")
-    print("Generating synthetic training data (a few thousand small files)... please wait.", flush=True)
-    rng = random.Random(config.RANDOM_SEED)
+def generate(parameters=None, cancel=None, *, include_demo=True):
+    settings = validate(parameters or {}, dataset=True)
+    seed = settings["DATASET_SEED"]
+    print("Generating synthetic dataset...", flush=True)
+    rng = random.Random(seed)
     # File sizes are drawn independently of the label (only feedback from real files can make
     # size informative); they feed the optional metadata features.
-    size_rng = random.Random(config.RANDOM_SEED + 1)
+    size_rng = random.Random(seed + 1)
     groups = {key: [] for key in ("train", "validation", "test")}
     # Stratify by content label so every split has both classes.
-    all_families = build_families()
+    count = settings["PATH_FAMILIES"]
+    all_families = build_families(max(90, (count + 1) // 2 - len(FAMILIES) // 2))
     for label in (0, 1):
         families = [(i, p) for i, (p, y) in enumerate(all_families) if y == label]
+        families = families[:(count + label) // 2]
         rng.shuffle(families)
-        a = int(len(families) * config.TRAIN_SPLIT)
-        b = a + int(len(families) * config.VALIDATION_SPLIT)
+        a = int(len(families) * settings["TRAIN_SPLIT"])
+        b = a + int(len(families) * settings["VALIDATION_SPLIT"])
         for split, subset in zip(groups, (families[:a], families[a:b], families[b:])):
             for family, template in subset:
-                for _ in range(config.EXAMPLES_PER_FAMILY):
+                for _ in range(settings["EXAMPLES_PER_FAMILY"]):
+                    if cancel is not None and cancel.is_set():
+                        return None
                     relative = template.format(id=f"{rng.getrandbits(48):012x}")
-                    text = content_for(label, relative.endswith((".csv", ".tsv")))
+                    text = content_for(label, relative.endswith((".csv", ".tsv", ".xlsx")))
                     if relative.endswith(".tsv"):
                         text = text.replace(",", "\t")
+                    if relative.endswith(".json"):
+                        text = json.dumps({"notes": text.rstrip()}) + "\n"
                     target = config.DATA_DIRECTORY / "corpus" / split / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(text, encoding="utf-8")
+                    temporary = target.with_name(f".{uuid4().hex}{target.suffix}")
+                    try:
+                        write_sample(temporary, text)
+                        temporary.replace(target)
+                    finally:
+                        temporary.unlink(missing_ok=True)
                     size = int(size_rng.lognormvariate(8.5, 2.0))
                     groups[split].append(dict(path=relative, label=label, family=family, size=size))
     config.DATA_DIRECTORY.mkdir(parents=True, exist_ok=True)
-    (config.DATA_DIRECTORY / "dataset.json").write_text(json.dumps(groups, indent=2), encoding="utf-8")
-    generate_demo()
+    manifest = dict(groups, configuration=settings,
+                    family_names={i: path for i, (path, _) in enumerate(all_families)})
+    target = config.DATA_DIRECTORY / "dataset.json"
+    temporary = target.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    if include_demo:
+        generate_demo()
     print("Generated synthetic dataset:", {k: len(v) for k, v in groups.items()})
     return groups
 

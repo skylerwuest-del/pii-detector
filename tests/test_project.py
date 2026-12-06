@@ -11,7 +11,7 @@ import config
 from preprocessing import PathEncoder
 from model import PathCNN, model_settings
 from scanner import Navigator, enumerate_files, safe_path, fixed_drives
-from inspection import inspect_file, inspect_candidates
+from inspection import inspect_file, inspect_candidates, text_from_bytes
 from inference import Predictor, scan
 from generate_data import generate
 from main import full_mode
@@ -198,8 +198,15 @@ class ProjectTests(unittest.TestCase):
             self.assertFalse(groups[0] & groups[1] or groups[0] & groups[2] or groups[1] & groups[2])
             for split, records in first.items():
                 for record in records:
-                    content = (config.DATA_DIRECTORY / "corpus" / split / record["path"]).read_text(encoding="utf-8")
-                    self.assertEqual("example@example.invalid" in content, bool(record["label"]))
+                    path = config.DATA_DIRECTORY / "corpus" / split / record["path"]
+                    raw = path.read_bytes()
+                    if path.suffix == ".pdf":
+                        self.assertTrue(raw.startswith(b"%PDF-1.4"))
+                        found = b"example@example.invalid" in raw  # The synthetic PDF stream is uncompressed.
+                    else:
+                        content, _, _ = text_from_bytes(path, raw, len(raw) * 10)
+                        found = "example@example.invalid" in content
+                    self.assertEqual(found, bool(record["label"]), str(path))
 
 
 if __name__ == "__main__":

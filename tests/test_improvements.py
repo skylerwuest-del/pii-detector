@@ -154,7 +154,7 @@ class ImprovementTests(unittest.TestCase):
             self.assertGreater(results["max_conv_weight_change"], 0)
             self.assertEqual(results["epochs_run"], len(results["history"]))
             self.assertTrue(0.0 <= results["threshold"] <= 1.0)
-            self.assertEqual(sum(results["confusion"].values()), results["test_examples"])
+            self.assertEqual(sum(results["confusion"].values()), results["examples"])
             self.assertAlmostEqual(Predictor(checkpoint).threshold, results["threshold"], places=6)
             control = run_training(5, 2, shuffle_labels=True, quiet=True)
             self.assertTrue(control["shuffled_labels"])

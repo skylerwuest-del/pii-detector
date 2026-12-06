@@ -11,7 +11,7 @@ echo  PII DETECTION AGENT
 echo ========================================
 echo [1] Mode 1 - Controlled Directory Scan
 echo [2] Mode 2 - Full Computer Scan
-echo [3] Generate data and train / retrain
+echo [3] Train a fresh experiment on the existing dataset
 echo [4] Run complete synthetic demo
 echo [5] Open settings ^(config.py^)
 echo [6] Install / repair dependencies
@@ -40,7 +40,7 @@ echo Starting Mode 1 - Controlled Directory Scan... please wait.
 echo Loading Python and PyTorch can take up to a minute; the window is working, not frozen.
 call :ready
 if errorlevel 1 goto failed
-"%PYTHON%" -c "from main import navigate; navigate()"
+"%PYTHON%" -c "from main import ensure_model, navigate; navigate() if ensure_model() else None"
 if errorlevel 1 goto failed
 goto menu
 
@@ -50,7 +50,7 @@ echo Starting Mode 2 - Full Computer Scan... please wait.
 echo Loading Python and PyTorch can take up to a minute; the window is working, not frozen.
 call :ready
 if errorlevel 1 goto failed
-"%PYTHON%" -c "from main import full_mode; full_mode()"
+"%PYTHON%" -c "from main import ensure_model, full_mode; full_mode() if ensure_model() else None"
 if errorlevel 1 goto failed
 goto menu
 
@@ -97,13 +97,13 @@ goto menu
 
 :training
 echo.
-echo Starting data generation and training... please wait.
+echo Training a fresh experiment using the active dataset.
 echo Loading Python and PyTorch can take up to a minute; the window is working, not frozen.
 call :runtime
 if errorlevel 1 goto failed
-call :train
+"%PYTHON%" main.py train
 if errorlevel 1 goto failed
-echo Training complete.
+echo Experiment saved. Activate it from the Models tab when ready.
 pause
 goto menu
 
@@ -140,18 +140,6 @@ goto menu
 
 :ready
 call :runtime
-if errorlevel 1 exit /b 1
-"%PYTHON%" -c "import config; import sys; sys.exit(0 if (config.OUTPUT_DIRECTORY / 'model.pt').is_file() else 1)"
-if not errorlevel 1 exit /b 0
-echo No trained checkpoint found. Generating synthetic data and training now...
-call :train
-exit /b %errorlevel%
-
-:train
-echo Generating synthetic data and replacing the trained checkpoint using config.py...
-"%PYTHON%" generate_data.py
-if errorlevel 1 exit /b 1
-"%PYTHON%" train.py
 exit /b %errorlevel%
 
 :runtime

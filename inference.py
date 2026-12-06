@@ -33,12 +33,13 @@ class Predictor:
         torch.set_num_threads(config.NUM_THREADS)
         # A validation-tuned cutoff and temperature travel with the checkpoint; older ones lack them.
         self.tuned_threshold = saved.get("threshold")
+        self.fixed_experiment_threshold = saved.get("fixed_experiment_threshold", False)
         self.temperature = float(saved.get("temperature", 1.0))
         self.uses_metadata = self.model.num_extra_features > 0
 
     @property
     def threshold(self):
-        if config.AUTO_TUNE_THRESHOLD and self.tuned_threshold is not None:
+        if (self.fixed_experiment_threshold or config.AUTO_TUNE_THRESHOLD) and self.tuned_threshold is not None:
             return self.tuned_threshold
         return config.PREDICTION_THRESHOLD
 

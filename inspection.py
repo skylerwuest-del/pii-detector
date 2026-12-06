@@ -70,10 +70,11 @@ CREDENTIAL_FIELDS = {
     "Username": r"user[ _-]?name|login(?:[ _-]name)?",
     "API Key": r"api[ _-]?key",
 }
-# Accept assignments in config and JSON, including prefixed names like DB_PASSWORD.
+# Accept config and JSON assignments, prefixed names, and bold labels in messages.
 CREDENTIAL_PATTERNS = {
     category: re.compile(
-        rf"""(?i)(?<![\w.-])(?:[\w.-]*[_-])?(?:{fields})["']?[ \t]*[:=][ \t]*"""
+        rf"""(?i)(?<![\w.-])(?:[\w.-]*[_-])?(?:{fields})(?:["']|\*\*)?[ \t]*[:=]"""
+        r"""(?:\*\*(?=[ \t]))?[ \t]*"""
         r"""(?:"([^"\r\n]*)"|'([^'\r\n]*)'|(\$\{[^{}\r\n]+\}|<[^<>\r\n]+>|[^\s"'#,;\[\]}]+))"""
     )
     for category, fields in CREDENTIAL_FIELDS.items()
@@ -443,7 +444,11 @@ def inspect_file(path, root):
                 result["encoding"] = encoding
         result["truncated"] = truncated
         if Path(path).name.lower() == ".gitignore":
-            clue = bool(re.search(r"(?i)payroll|personnel|contacts|private|employee", text))
+            patterns = [entry.strip() for entry in text.splitlines() if entry.strip()
+                        and not entry.lstrip().startswith(("#", "!"))]
+            clue = any(re.search(r"(?i)payroll|personnel|contacts|private|employee|"
+                                 r"credentials?|secrets?|api[ _-]?keys?|(?:^|/)\.env(?:\.|$)", entry)
+                       for entry in patterns)
             result.update(status="Metadata clues detected" if clue else "No supported metadata clues detected",
                           indicators={"Sensitive pattern metadata clue (not proof of PII)": clue},
                           counts={}, severity="Low" if clue else "None")

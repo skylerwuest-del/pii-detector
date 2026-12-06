@@ -19,7 +19,8 @@ VOCABULARY_SIZE = len(CHARACTERS) + 2  # Derived: padding + unknown + characters
 LEARNING_RATE = 0.002  # Update size; higher learns faster but may oscillate, lower learns slower.
 BATCH_SIZE = 32  # Examples per update; higher uses more memory/smoother updates, lower adds noise.
 EPOCHS = 25  # Passes through training data; higher may overfit, lower may underfit.
-RANDOM_SEED = 471  # Repeatable random choices; changing it changes samples and initialization, not quality monotonically.
+RANDOM_SEED = 471  # Training seed for initialization, batch order, dropout and augmentation.
+DATASET_SEED = 471  # Separate seed for family assignment and synthetic example generation.
 TRAIN_SPLIT = 0.70  # Share of template families for training; higher leaves fewer held-out families.
 VALIDATION_SPLIT = 0.15  # Share for checkpoint selection; higher leaves fewer training/test families.
 TEST_SPLIT = 0.15  # Share for final evaluation; higher leaves fewer training families; shares must sum to 1.
@@ -30,6 +31,7 @@ BALANCE_CLASSES = True  # True weights the rarer label in the loss; False treats
 CHECKPOINT_BY = "auc"  # Epoch kept: "auc" = best validation ranking (what scans use), "loss" = lowest validation loss.
 LR_PATIENCE = 3  # Epochs without validation improvement before the learning rate is reduced.
 LR_FACTOR = 0.5  # Learning-rate multiplier on a plateau; lower cuts harder, 1.0 disables reduction.
+USE_LR_SCHEDULER = True  # Reduce learning rate on a validation-loss plateau.
 EARLY_STOPPING_PATIENCE = 8  # Epochs without improvement before training stops; None trains all EPOCHS.
 AUGMENT_TRAINING_PATHS = True  # True varies training paths every epoch (folders, separators, copy suffixes, typos).
 AUGMENT_PROBABILITY = 0.5  # Chance of each path variation; higher = more variety, lower stays closer to the data.
@@ -40,9 +42,9 @@ STRIP_ACCENTS = True  # True folds accents (nomina = nómina) before encoding; s
 CALIBRATE_SCORES = True  # True fits a temperature on validation so scores behave more like probabilities.
 USE_FEEDBACK = True  # True adds your review decisions (data/feedback.json) to the training split.
 FEEDBACK_REPEAT = 3  # Copies of each feedback example per epoch; higher trusts your labels more.
-SWEEP_GRID = {"NUM_FILTERS": [16, 32, 64], "KERNEL_SIZE": [3, 5, 7], "DROPOUT_RATE": [0.2, 0.4]}  # train.py --sweep
 NUM_THREADS = 2  # CPU threads for training and inference; higher is faster but uses more of the computer.
 EXAMPLES_PER_FAMILY = 12  # Synthetic variants per family; higher grows data/time, lower reduces diversity.
+PATH_FAMILIES = 232  # Total unique synthetic templates across both labels.
 PROJECT_DIRECTORY = Path(__file__).resolve().parent  # Project anchor; changing moves default artifacts.
 TEST_DIRECTORY = PROJECT_DIRECTORY / "synthetic_demo"  # Authorized synthetic demo root; changing selects another demo location.
 OUTPUT_DIRECTORY = PROJECT_DIRECTORY / "outputs"  # Reports and checkpoint folder; changing relocates outputs.
