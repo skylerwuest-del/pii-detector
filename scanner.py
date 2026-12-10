@@ -22,11 +22,12 @@ def safe_path(path, root):
     path, root = Path(path).absolute(), Path(root).absolute()
     if is_link(root):
         raise ValueError("Linked roots are not allowed")
+    # Keep both names in the same lexical form before resolving Windows short paths.
+    relative = path.relative_to(root)
     root = root.resolve(strict=True)
     if not within(path, root):
         raise ValueError("Path escapes selected root")
     # Check lexical components too: resolving alone would hide links inside the root.
-    relative = path.relative_to(root)
     current = root
     for part in relative.parts:
         current = current / part

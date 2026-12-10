@@ -12,7 +12,7 @@ The six checkpoint requirements are answered in order below. Everything else in 
 |---|---|---|
 | 1 | Implement the core algorithm | [1. Core algorithm](#1-core-algorithm) |
 | 2 | Demonstrate basic functionality | [2. Demonstration](#2-demonstration) |
-| 3 | Verify correctness (at least two checks) | [3. Correctness checks](#3-correctness-checks) |
+| 3 | Verify correctness (at least two checks) | [3. Correctness checks and results](#3-correctness-checks-and-results) |
 | 4 | Document how to run the project | [4. How to run](#4-how-to-run) |
 | 5 | Document team progress and the checkpoint tag | [5. Team progress](#5-team-progress) |
 | 6 | Brief progress summary (150 to 250 words) | [6. Progress summary](#6-progress-summary), also in [`PROGRESS_SUMMARY.md`](PROGRESS_SUMMARY.md) |
@@ -27,24 +27,22 @@ Representative scenario: rank and verify the synthetic folder `synthetic_demo` (
 
 1. Install 64-bit Python 3.11 or newer (from python.org, with "Add python.exe to PATH" checked).
 2. Clone or download this repository and double-click **`run.bat`**.
-3. Choose **6** (install dependencies; needs internet once), then **4** (complete synthetic demo).
+3. Choose **6** to install dependencies, then **G**. In **Models**, generate a dataset, train an experiment, and explicitly activate your chosen checkpoint. Choose **4** to run the synthetic scan demonstration with the active model.
 4. Optional: `.\.venv\Scripts\python -m unittest discover -s tests -v` runs all automated tests (expected: `OK`, a few Windows/OCR-specific tests may be skipped).
 
 What the demo shows, in order:
 
 | Output | What it demonstrates |
 |---|---|
-| Per-epoch table and loss chart | The CNN training: training loss falls, validation AUC rises, the best epoch is kept |
-| "Held-out test" table | Precision, recall, F1 and ROC AUC on path families never seen in training (about 0.83 F1 and 0.95 AUC) |
-| "Highest-risk paths" table | The trained CNN ranking the files in `synthetic_demo`; `employees.csv`, `item.txt` and `schedule.txt` score highest |
+| "Highest-risk paths" table | The trained CNN ranking the files in `synthetic_demo`; ranked by the active checkpoint |
 | "Content verification" | Deterministic rules confirming which top files really contain (fictional) PII, as counts only |
 | HTML report path | A browser-viewable summary of the scan |
 
 Everything uses generated, fictional data. The program never deletes files on its own.
 
-### 3. Correctness checks
+### 3. Correctness checks and results
 
-The repository has 76 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
+The repository has 86 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
 
 | # | Check (test) | What it verifies | Expected behavior | Observed result |
 |---|---|---|---|---|
@@ -61,11 +59,49 @@ The repository has 76 automated `unittest` tests (`tests/`), run on Windows and 
 
 Held-out results above are on synthetic data. They show the algorithm works as designed, not real-world accuracy.
 
+
+#### Final model: results, baselines and speed
+
+The final model is the configuration presented in class, now the defaults in `config.py`: kernel size 3, 20 filters, dropout 0.3, learning rate 0.002, batch size 64, 35 epochs (early stopping kept epoch 25), weight decay 0.02, training seed 100, a fixed decision threshold of 0.6, on 353 path families (2,952 training, 624 validation and 660 held-out test paths, dataset seed 471). Running `python demo.py` or "Generate data and retrain" reproduces these numbers exactly.
+
+| Held-out test (660 paths, 336 with PII) | Precision | Recall | F1 | ROC AUC |
+|---|---|---|---|---|
+| **CNN (final model)** | **0.885** | **0.827** | **0.855** | **0.952** |
+| Shuffled-label control (same CNN, scrambled training labels) | 0.000 | 0.000 | 0.000 | 0.571 |
+| Flag every file | 0.509 | 1.000 | 0.675 | 0.5 |
+| Best single word, chosen on training data (`csv`) | 0.733 | 0.393 | 0.512 | |
+| File extension only (`.csv`, `.tsv`, `.xlsx`) | 0.682 | 0.536 | 0.600 | |
+| Hand-made list of 72 sensitive words (taken from the data generator's own vocabulary) | 0.871 | 0.964 | 0.915 | |
+
+Confusion matrix: 278 PII files caught, 58 missed, 36 false alarms, 288 benign files correctly skipped.
+
+| Same test files with messier names | CNN F1 | Keyword-list F1 |
+|---|---|---|
+| Clean names | 0.855 | 0.915 |
+| One random typo per name | 0.851 | 0.862 |
+| Two random typos per name | 0.847 | 0.819 |
+| Changed separators, copy suffixes, extra parent folders | 0.849 | 0.890 |
+
+**What this shows.** The CNN learns real signal: it is far above the shuffled-label control (which stays near chance) and above any single feature, so no one word or extension decides. A keyword list built from the generator's own word pools does better on clean synthetic names, because those names were generated from exactly those words. The CNN learned its vocabulary without anyone writing a list and degrades less when names are misspelled, but this synthetic data cannot show it beating a well-chosen keyword list. That needs real, independently named files. Scores rank files; reading the top files' contents (stage 2) is what confirms PII.
+
+**Speed** (4-core 2.3 GHz cloud CPU, 2 PyTorch threads; a typical laptop is similar):
+
+| Task | Time |
+|---|---|
+| Generate the synthetic dataset | 1.5 s |
+| Train the final model (33 epochs, 2,952 paths) | 8 s |
+| CNN scoring alone | about 55,000 file names per second |
+| Rank a 20,000-file folder, including walking the disk | 2.3 s (about 8,800 files/s) |
+| Rescan the same folder (unchanged files reuse saved scores) | 1.7 s |
+| Verify one 4 KB text file's contents | 1.2 ms |
+| Verify a 256 KB file (the read limit) | 67 ms |
+| OCR one small image | 0.1 s |
+
 ### 4. How to run
 
 - **Requirements:** Windows 10/11, 64-bit Python 3.11 or newer, and internet access once for installation.
 - **Dependencies:** PyTorch (CPU) and NumPy (`requirements.txt`). Optional: `pypdf`, `pytesseract` and `Pillow` (`requirements-optional.txt`), plus the Tesseract program for OCR (`winget install UB-Mannheim.TesseractOCR`).
-- **Easiest:** double-click `run.bat`, choose **6** (install) and then **4** (demo). Option **1** scans a folder you choose, **7** reviews flagged files, **8** opens the report and **G** opens the graphical interface (see [Graphical interface](#graphical-interface-gui)).
+- **Easiest:** double-click `run.bat`, choose **6** (install) and then **G** (manual experiment workspace). Option **1** scans a folder you choose, **7** reviews flagged files, **8** opens the report and **G** opens the graphical interface (see [Graphical interface](#graphical-interface-gui)).
 - **Manual commands (PowerShell, in the project folder):**
 
 ```powershell
@@ -78,20 +114,20 @@ python -m venv .venv
 .\.venv\Scripts\python main.py scan synthetic_demo --html    # one-line scan with HTML report
 ```
 
-Full details: [Windows installation](#windows-installation-and-complete-demonstration), [Command line](#command-line) and [Hyperparameters](#hyperparameters-exactly-where-to-change-them).
+Full details: [Windows installation](#windows-installation-and-complete-demonstration), [Command line](#command-line) and [Hyperparameters](HYPERPARAMETERS.md).
 
 ### 5. Team progress
 
 **Checkpoint version:** the submitted version is the commit tagged **`checkpoint`** ([browse it](https://github.com/skylerwuest-del/pii-detector/tree/checkpoint)). To get exactly that version, run `git clone https://github.com/skylerwuest-del/pii-detector.git` and then `git checkout checkpoint`.
 
-**Since the checkpoint:** a graphical interface (`gui.py`, `gui_charts.py`) with charts was added after the `checkpoint` tag, by Zachary with Claude Code. It is not part of the submitted checkpoint version; see [Graphical interface](#graphical-interface-gui).
+**Since the checkpoint:** everything below the `checkpoint` tag was added afterwards by both teammates (see Contributions), including the graphical interface, credential detection, saved experiment history, and the final model and results in section 3. It is not part of the submitted checkpoint version.
 
 #### Contributions
 
 | Teammate | Contribution |
 |---|---|
-| **Skyler** (GitHub `skylerwuest-del`, commits by "Skyler W") | Everything in the repository through commit `4bc89d3`: the CNN, training, synthetic data, navigator, both scan modes, verification, reports, `run.bat`, demo and original tests. Built with the help of OpenAI Codex. |
-| **Zachary** (GitHub `ZacharyPoupart`) | All work after commit `4bc89d3` (pull request #1): the training, verification, scanning, cleanup, interface, testing/CI and documentation improvements listed under Completed work below. Built with the help of Claude Code (Anthropic), which made the commits shown as authored by "Claude"; Zachary directed the work, reviewed it and merged it. |
+| **Skyler** (GitHub `skylerwuest-del`, commits by "Skyler W") | **Checkpoint baseline** (through commit `4bc89d3`): the CNN, training, synthetic data, navigator, both scan modes, verification, reports, `run.bat`, demo and original tests. **After the checkpoint:** model evaluation and folder-shortcut fixes in the GUI (pull request #6); a realistic fictional-laptop synthetic demo; password, username and API-key detection including `.env` files; manual CNN training with saved experiment history, side-by-side run comparisons (CSV/HTML export) and explicit held-out evaluation; the condensed Model tab; and the hyperparameter experiments behind the final model presented in class. Built with the help of OpenAI Codex. |
+| **Zachary** (GitHub `ZacharyPoupart`) | **After the checkpoint** (pull requests #1 to #5 and the final-results update): the training, verification, scanning, cleanup, interface, testing/CI and documentation improvements listed under Completed work below; the graphical interface with charts; the checkpoint README sections; and the final model's reproducible results, baselines and speed measurements in section 3. Built with the help of Claude Code (Anthropic), which made the commits shown as authored by "Claude"; Zachary directed the work, reviewed it and merged it. |
 
 **AI assistance:** both teammates used AI coding assistants, as stated above. Check the course policy for any further disclosure it requires.
 
@@ -101,12 +137,13 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 
 **Improvements after the checkpoint (Zachary):**
 
-- *Training:* class-weighted loss, AdamW, gradient clipping, learning-rate reduction, early stopping, path augmentation, checkpoint selection by validation AUC, a threshold tuned on validation, calibration, error analysis, a shuffled-label control, a repeated-seed study and a hyperparameter sweep. The dataset grew from 40 to 232 path families (realistic, dated, nested and multilingual names), which makes the held-out test harder and more trustworthy; on it the CNN reaches F1 0.826 and AUC 0.945.
+- *Training:* class-weighted loss, AdamW, gradient clipping, learning-rate reduction, early stopping, path augmentation, checkpoint selection by validation AUC, a threshold tuned on validation, calibration, error analysis, a shuffled-label control, a repeated-seed study and a hyperparameter sweep (later replaced by saved, side-by-side experiment runs). The dataset grew from 40 to 232 path families (realistic, dated, nested and multilingual names), which makes the held-out test harder and more trustworthy; on it the CNN reaches F1 0.826 and AUC 0.945.
 - *Verification:* Office (new and legacy), Outlook, email, PDF, zip, contacts, calendars, images and scanned PDFs (OCR). New checks: passport, driver's license, bank/routing (checksum), IBAN, cards (Luhn), dates of birth, addresses, schedules, international phones. Encoding detection and race-safe file opening.
 - *Scanning:* saved scores so rescans and interrupted scans are fast, new/changed tracking, filters, folder ranking, HTML report.
 - *Cleanup:* a review screen to open, keep, dismiss, quarantine (restorable) or send files to the Recycle Bin, with decisions reused as training labels.
 - *Interface:* redesigned terminal UI, settings menu, command-line commands with exit codes, more `run.bat` options.
-- *Quality:* 48 more tests (62 total), CI on Windows and Linux, README updates.
+- *Quality:* 48 more tests (62 at the checkpoint), CI on Windows and Linux, README updates.
+- *After the checkpoint:* the graphical interface with charts (Zachary); credential detection, experiment history and comparisons, explicit held-out evaluation and the realistic demo laptop (Skyler); the final model configuration, baselines and speed measurements (both). 86 tests now.
 
 #### Remaining tasks
 
@@ -114,6 +151,8 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 - Measure accuracy on real (consented, non-sensitive) folders; all reported numbers are synthetic.
 - Collect review feedback and retrain, so the model reflects real file names.
 - Improve calibration (scores are still over-confident: expected calibration error 0.12).
+- Show the CNN beating a keyword list on real, independently named files; on synthetic names a keyword list built from the generator's vocabulary scores higher (section 3).
+- Reduce overfitting from limited data: validation loss flattens while training loss keeps falling, so more and more varied training families are needed.
 - A full parser for legacy `.doc/.xls/.msg` (the current reader recovers text runs only), non-English schedule words, and race protection during directory traversal (file opening is already protected).
 
 #### Challenges encountered
@@ -142,26 +181,23 @@ The PII Detection Agent finds files that likely contain personal information so 
 
 ## Windows installation and complete demonstration
 
-For the quickest start, install 64-bit Python 3.11 or newer, then double-click **`run.bat`** (or run `.\run.bat` from PowerShell). The launcher works from any working directory. Choose **1** for a controlled directory scan or **2** for a full computer scan. On first use it creates `.venv`, installs CPU dependencies (internet required), and generates synthetic training data and trains if no checkpoint exists. Later scans reuse the saved checkpoint. Full scans keep the existing `SCAN` and `INSPECT` approval prompts.
+Run **G** from `run.bat` to open the GUI. **Models ? Generate Dataset** creates the active synthetic manifest without training. **Train Model** saves a fresh experiment using that manifest. In **History**, use **Activate Checkpoint** to choose which saved model scans should use. Launcher option **3** trains a fresh experiment on the existing dataset using `config.py`, and option **4** runs the synthetic demonstration with the active model. Full scans retain their separate `SCAN` and `INSPECT` approvals.
 
-The launcher also offers **3** to regenerate synthetic data and retrain (replaces the saved checkpoint), **4** for the complete synthetic demo (also regenerates data and retrains), **5** to open `config.py` in Notepad, **6** to install or repair dependencies (including optional PDF support), **7** to review flagged files, **8** to open the last HTML report, **9** for the full Python menu, **G** for the graphical interface, and **0** to exit. Edit variables directly in `config.py`; use option 3 after changing model, encoder, or training settings. Inside Python (`python main.py`) the menu offers the same scans plus **3** train/retrain, **4** model details (held-out precision/recall/F1/AUC, threshold, calibration, feedback labels used), **5** review flagged files, **6** restore from quarantine, **7** settings and **0** exit; choosing a scan without a trained model offers to train first. `python main.py <command>` runs the same features without menus (see *Command line*). Returning with `back` from mode 1 returns to the launcher menu; `exit` also ends that mode and returns to the launcher. A failed operation shows its error and returns to the menu.
-
-Manual installation is also available:
-
-Install 64-bit Python 3.11 or newer with a compatible PyTorch CPU wheel. In PowerShell, from the checkout:
+For a terminal workflow, install the dependencies and run these commands from the repository:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python -m pip install "torch>=2.9,<3" --index-url https://download.pytorch.org/whl/cpu
-.\.venv\Scripts\python -m pip install -r requirements.txt
-.\.venv\Scripts\python -m pip install -r requirements-optional.txt
+.\.venv\Scripts\python main.py generate
+.\.venv\Scripts\python main.py train --name "My experiment"
+.\.venv\Scripts\python main.py experiments
+.\.venv\Scripts\python main.py activate EXPERIMENT_ID
 .\.venv\Scripts\python demo.py
-.\.venv\Scripts\python -m unittest discover -s tests -v
 ```
+
+Use the ID of the experiment you chose. For explicit final evaluation, run `python main.py evaluate EXPERIMENT_ID`. Add `--external benchmark.csv` to evaluate the independent labeled benchmark instead. See the [experiment and benchmark guide](HYPERPARAMETERS.md).
 
 Activation is optional; these commands avoid activation-policy changes. To activate: `.\.venv\Scripts\Activate.ps1`. PyTorch and NumPy are the direct third-party dependencies; `requirements-optional.txt` adds `pypdf` (PDF text) and `pytesseract` + `Pillow` (OCR for images and scanned PDFs). OCR also needs the free Tesseract program: on Windows run `winget install UB-Mannheim.TesseractOCR` (it is found automatically in `C:\Program Files\Tesseract-OCR`, or set `TESSERACT_COMMAND` in `config.py`). Without these, PDFs and images are still ranked, just not opened. NumPy enables PyTorch interoperability without startup warnings. Tests use standard-library `unittest`. Dependency installation requires network access once; the application runs offline.
 
-The demo generates fictional data, trains with per-epoch losses, evaluates held-out data, saves the best validation checkpoint, ranks the synthetic tree, and inspects supported files. It then exercises the full-mode pipeline on the **same synthetic directory with the same predictor instance**, explicitly approving synthetic inspection. It never discovers or scans real drives.
+The demo populates the fictional desktop and runs controlled and simulated full-mode scans against the same synthetic directory with the active checkpoint. It explicitly approves inspection of the synthetic files and skips real-drive discovery.
 
 Individual steps:
 
@@ -202,22 +238,21 @@ data/dataset.json   Path, label, template-family ID and split
 data/corpus/        Synthetic contents corresponding to the manifest
 synthetic_demo/     Small authorized example tree
 outputs/model.pt    Weights, architecture and required encoder configuration
-outputs/training_metrics.json   Loss history, weight change, held-out metrics
+outputs/training_metrics.json   Evaluation summary for the active checkpoint
+outputs/experiments/            Saved runs, notes, checkpoints, and archived dataset manifests
 outputs/tree.txt    Controlled-mode directory hierarchy
 outputs/file_paths.txt          Controlled-mode original absolute paths
 outputs/results.csv            Controlled-mode descending scores and ranks
 outputs/inspection_report.csv   Per-file verdicts, severity and indicator COUNTS (never values)
-outputs/seed_study.json         Written by `train.py --seeds N`
 outputs/full_scan_file_paths.txt  Incremental full-mode absolute paths
 outputs/full_scan_results.csv     Full-mode descending scores and ranks
 outputs/*ranking.sqlite3          Disk-backed ranking databases (results + scan metadata)
 outputs/scan_history.sqlite3      Size, modified time and score per file across scans (reuse, change tracking)
 outputs/*report.html              HTML report of the last scan
 outputs/quarantine/               Files moved by review, with manifest.json for restore
-outputs/sweep.json                Written by `train.py --sweep`
 ```
 
-The small demo includes employees CSV, schedule text, meeting notes, config text, `.gitignore`, an unsupported file, misleading `personal_notes.txt` without PII, and generic `item.txt` with fictional PII. All examples use fictional names, reserved example email domains, example phone numbers and SSN-like strings. Never replace them with real personal data for class exercises.
+The demo resembles a student laptop, with Desktop clutter, Downloads, school and capstone projects, household bills, health forms, shipping confirmation text, game server files, and rehearsal notes. Try scanning `Documents/Projects/Capstone/Shared` before sharing it. It contains a filled volunteer roster, a blank copy of the same form, and an inventory with ordinary numeric IDs. Other examples include a duplicated résumé, a return label, an email receipt, and a utility statement. The data uses invented names and account numbers, reserved example email domains, and fictional phone numbers. The **Synthetic demo** button adds missing demo files to existing demo folders.
 
 ## Mode 1: controlled directory navigator
 
@@ -267,51 +302,9 @@ The actual learning mathematics lives in `model.py` and `train.py`: `BCEWithLogi
 
 See official [PyTorch Conv1D documentation](https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv1d.html) and [BCEWithLogitsLoss documentation](https://docs.pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html).
 
-## Hyperparameters: exactly where to change them
+## Manual model configuration
 
-Edit **`config.py`**, beneath the highly visible CHANGE ME comments. Every configurable variable has an effect comment. Retrain after architecture/encoder changes. Inference loads saved settings, so editing current config cannot silently alter an existing checkpoint's architecture.
-
-| Variable | Default and reason | Increase / decrease |
-|---|---|---|
-| `EMBEDDING_DIM` | 16: modest character vectors | Richer/slower / simpler representation |
-| `NUM_FILTERS` | 32: several fragment detectors | More capacity and overfitting risk / fewer learned patterns |
-| `KERNEL_SIZE` | 5: short fragments such as `staff` | Longer local context / shorter fragments |
-| `STRIDE` | 1: every neighboring window | Faster but skips positions / minimum is 1 |
-| `PADDING` | 2: preserves length with kernel 5 | More edge windows / less edge coverage |
-| `DROPOUT_RATE` | 0.2: mild regularization | More regularization/underfit risk / more fitting freedom |
-| `MAX_PATH_LENGTH` | 160: filename plus modest directory context | More context/memory / more discarded prefix |
-| `CHARACTERS`, `VOCABULARY_SIZE` | Fixed basic alphabet + two special IDs | More characters reduce unknowns but enlarge embedding; size is derived |
-| `LEARNING_RATE` | 0.002: moderate Adam updates | Faster/possibly unstable / slower learning |
-| `BATCH_SIZE` | 32: small CPU batches | Smoother updates/more memory / noisier, more updates |
-| `EPOCHS` | 25: inexpensive demonstration | More fitting/overfit risk / underfit risk |
-| `RANDOM_SEED` | 471: reproducibility | Changing changes randomness; no monotonic quality effect |
-| `TRAIN_SPLIT`, `VALIDATION_SPLIT`, `TEST_SPLIT` | 0.70/0.15/0.15 | Trade training data against reliability of held-out evaluation; sum must be 1 |
-| `EXAMPLES_PER_FAMILY` | 12: manageable corpus | More data/time / fewer variants |
-| `PREDICTION_THRESHOLD` | 0.5: fallback cutoff, used when `AUTO_TUNE_THRESHOLD` is False or the checkpoint has none | Usually more precision, less recall / converse |
-| `AUTO_TUNE_THRESHOLD`, `THRESHOLD_F_BETA` | True, 2.0: cutoff tuned on validation data, favoring recall | Beta higher = fewer missed PII files, more false alarms |
-| `WEIGHT_DECAY` | 0.01: AdamW penalty on large weights | More regularization / none at 0 |
-| `GRADIENT_CLIP` | 1.0: largest gradient norm per update | Lower = steadier / None disables |
-| `BALANCE_CLASSES` | True: rarer label weighted in the loss | False treats all examples equally |
-| `LR_PATIENCE`, `LR_FACTOR` | 3, 0.5: halve the learning rate after 3 flat epochs | Lower factor cuts harder; 1.0 disables |
-| `EARLY_STOPPING_PATIENCE` | 8: stop after 8 epochs without improvement | None trains all epochs |
-| `CHECKPOINT_BY` | "auc": keep the epoch with the best validation ranking | "loss" keeps the lowest validation loss |
-| `AUGMENT_TRAINING_PATHS`, `AUGMENT_PROBABILITY` | True, 0.5: vary paths each epoch | Higher = more variety; False trains on the raw paths |
-| `NUM_THREADS` | 2: CPU threads for training and inference | Faster / heavier on the computer |
-| `USE_METADATA_FEATURES` | False: paths only | True adds size, depth and type group as CNN inputs; synthetic sizes carry no label signal, so this helps once you have feedback labels |
-| `STRIP_ACCENTS` | True: fold accents before encoding | False treats accented letters as unknown characters |
-| `CALIBRATE_SCORES` | True: fit a softening temperature on validation | False keeps raw sigmoid scores |
-| `USE_FEEDBACK`, `FEEDBACK_REPEAT` | True, 3: your review decisions join training, each repeated 3 times per epoch | Higher trusts your labels more |
-| `SWEEP_GRID` | filters 16/32/64, kernel 3/5/7, dropout 0.2/0.4 | Settings tried by `train.py --sweep` |
-| `REUSE_UNCHANGED_SCORES` | True: unchanged files keep saved scores | False re-scores everything |
-| `OCR_ENABLED`, `OCR_TIMEOUT_SECONDS`, `MAX_OCR_IMAGES`, `TESSERACT_COMMAND` | True, 30 s, 10, auto | OCR images and scanned PDF pages when installed; time limit per image; images per PDF; Tesseract location |
-| `QUARANTINE_DIRECTORY`, `RESULTS_PAGE_SIZE` | outputs/quarantine, 20 | Where quarantined files go; rows per results page |
-| `TOP_K_FILES` | 10: limited content checks | More content read / fewer checks |
-| `INFERENCE_BATCH_SIZE` | 64: bounded CPU batches | More memory/throughput / more overhead |
-| `MAX_INSPECTION_BYTES` | 262144: bounded reading | More coverage / faster partial checks |
-
-Other centralized controls: `DEFAULT_SCAN_MODE`, `MAX_FILES_TO_SCAN`, `INCLUDE_HIDDEN_FILES`, `SHOW_SCAN_PROGRESS`, `SUPPORTED_EXTENSIONS`, `TEST_DIRECTORY`, `OUTPUT_DIRECTORY`, `DATA_DIRECTORY`, `FULL_SCAN_REQUIRE_CONFIRMATION`, `FULL_SCAN_ALLOW_CONTENT_INSPECTION`, `EXCLUDED_DIRECTORIES`, `FOLLOW_SYMLINKS`. More exclusions reduce coverage. Hidden entries are included by default. None removes the explicit file limit. Links are always disabled; setting True is rejected. Inspection can read text formats (`.txt .csv .tsv .log .md .json .xml .ini .cfg .yaml .yml .gitignore .ics .vcf`), email (`.eml`), Office (`.docx .xlsx .pptx`), legacy Office and Outlook (`.doc .xls .ppt .msg`), zip archives, `.pdf` with pypdf, and images (`.png .jpg .jpeg .tif .tiff .bmp .gif`) with OCR; `SUPPORTED_EXTENSIONS` selects among them, and anything else needs a new reader in `inspection.py`. Disabling metadata confirmation is only for deliberate authorized automation; contents still require separate approval.
-
-One convolution is deliberate. More layers (an edit to `model.py`, with matching saved settings) could combine fragments into longer features, but increase runtime, explanation complexity and overfitting risk. Ensure kernel/stride/padding yield a positive output length when experimenting.
+**Models → Training** brings architecture, training, and classification controls together. Edit the dataset seed and split settings under **Dataset**. The active dataset fingerprint is shown before each run. See [HYPERPARAMETERS.md](HYPERPARAMETERS.md) for the defaults, equations, and experiment workflow.
 
 ## Ground truth, training and evidence of learning
 
@@ -319,15 +312,14 @@ The generator chooses fictional PII-bearing or benign contents first and records
 
 It stratifies labels, shuffles template families with the seed, splits whole families, then generates random suffixes *inside* each split. No numbered variant of the same path template crosses splits. The corpus has 52 hand-written families plus 180 reproducible programmatic ones built from word pools (sensitive, neutral and benign folder and file words in English, Spanish, French, German, Italian and Portuguese, with deliberate decoys such as benign `payroll_blank` files and PII-bearing `item`/`data` files). Programmatic families take realistic shapes: dated (`2024-03 payroll {id}`), versioned (`salary_final ({id})`), deeply nested and whole-folder families, with `.xlsx`, `.docx` and `.pdf` names shared by both labels. Each record also gets a file size drawn independently of its label. Default rounding gives 1944 training, 408 validation and 432 test examples; the original 40-family corpus had only six validation families, which made checkpoint selection noisy. Shared semantic words support transfer; synthetic examples are still correlated and do not establish real-world accuracy, and decoy families cap the accuracy any path-only model can reach.
 
-Each epoch trains on freshly augmented paths (random neutral parent folders, `_`/`-`/space swaps, copy suffixes such as ` (1)` or `_final`, and an occasional typo; labels never change), shuffles batches, computes a class-weighted loss, backpropagates, clips gradients and updates embedding/convolution/output weights with AdamW. The learning rate halves after three flat validation epochs and training stops after eight epochs without improvement (Ctrl+C also stops cleanly and keeps the best epoch). Validation disables gradients and dropout. The epoch with the best validation **ROC AUC** (ranking quality, which is what scans use; loss breaks ties) is saved; `CHECKPOINT_BY = "loss"` restores loss-based selection. The decision threshold is then tuned on validation data only (F-beta with beta 2, the median of tied cutoffs) and saved inside `model.pt`; the held-out test set is evaluated once at the end. The JSON records per-epoch loss, AUC, F1 and learning rate, test precision/recall/F1/AUC/accuracy/confusion counts, the threshold, an all-positive baseline, seed and maximum convolution-weight change. Precision measures correctness among predicted positives; recall measures positives found; F1 combines them. Zero-denominator cases return zero.
+Training optionally augments paths, shuffles batches, applies binary cross-entropy and updates the single CNN with AdamW. Validation controls checkpoint selection and any enabled scheduling, early stopping, calibration or threshold selection. The saved experiment contains validation metrics and per-epoch history. Run **Evaluate Saved Model** explicitly to score the archived synthetic test split.
 
-After selecting the best epoch, training fits a temperature on validation logits (only values of 1 or more are allowed: a nearly separable validation set otherwise asks for sharper scores, which over-state confidence on harder paths), then tunes the threshold on the calibrated validation scores. The report prints expected calibration error before and after with a reliability table, and an **error analysis**: which test path families and words produce false alarms and missed PII, saved in `training_metrics.json` under `errors`. Use it to decide which training families to add.
+If enabled, the trainer fits a temperature on validation logits, then tunes the decision cutoff from calibrated validation scores. Diagnostic graphs and error analysis use validation on each training run. Synthetic final test and independent external results are stored as separate evaluations.
 
 **Learning from your decisions.** Every review decision (keep, not PII, quarantine, recycle) is saved to `data/feedback.json` as the file's path relative to the scan root plus a label. When `USE_FEEDBACK` is on, the next training run adds these to the training split (repeated `FEEDBACK_REPEAT` times); validation and test stay synthetic so scores remain comparable. The file stays on your computer and is git-ignored.
 
-`python train.py --sweep` tries every combination in `SWEEP_GRID` on the same data, ranks them by **validation** AUC (loss breaks ties), prints the best settings and saves `outputs/sweep.json`; it changes nothing until you copy the values into `config.py` and retrain. The test score of the chosen setting is shown once for reference only.
 
-Two built-in checks cover the points below. `python train.py --control` retrains the same CNN on shuffled labels (saving nothing) and compares test AUC with the real run; `python train.py --seeds 5` repeats training over consecutive seeds on the same data and reports mean, standard deviation and range. Other options: `--epochs N`, `--seed S`.
+For a shuffled-label control, explicitly run `python train.py --control --epochs N --seed S`. This saves one validation-only control run in History. For a seed study, run the individual seeds you select and compare them in History.
 
 To check learning rather than memorization:
 
@@ -339,7 +331,9 @@ To check learning rather than memorization:
 
 ## Verification behavior and limitations
 
-`inspection.inspect_file` opens every file through `scanner.safe_open`, which closes the gap between checking a path and opening it: it validates containment and every path component, records which file that is (device and inode) and that it is a regular file, opens it without following links (`O_NOFOLLOW` where the OS has it), confirms the open descriptor is the same file, and on Windows confirms the open handle's real path (`GetFinalPathNameByHandleW`) is still inside the root. A file swapped for a link or another file in between is refused and reported as a failed inspection. Every reader then works from that one open handle and reads at most the byte cap. Readers turn each format into bounded text: plain text with BOM detection, a UTF-16 heuristic, strict UTF-8 and a Windows-1252 fallback (the detected encoding is recorded); Office documents from their XML parts (streamed with the byte cap, never trusting declared sizes); PDFs page by page (at most 50 pages) when pypdf is installed, OCRing the images of pages that have almost no text (scans) when OCR is available; images by OCR (scaled to at most 3000 px, 30 s each); legacy `.doc/.xls/.ppt/.msg` OLE files by recovering their 8-bit and UTF-16 text runs (a `strings`-style reader, not a full parser); zip archives member by member (at most 50 readable members, nested archives and encrypted members skipped); email headers and text bodies; vCard and calendar names. Checks then count email; US and international phone numbers; SSN-like numbers (an impossible structure such as area 000, 666 or 9xx, group 00 or serial 0000 counts only when the line labels it as an SSN); labeled names, dates of birth, passport, driver's-license and bank-account numbers; ABA routing numbers that pass their checksum; IBANs that pass mod-97; street addresses; credit-card numbers that pass the Luhn checksum; and personal **schedules**: lines with a date, a time and an appointment word (doctor, dentist, pick up, flight, interview ...) and calendar events that have a start time plus a location or attendee. CSV/TSV uses `csv.DictReader`: non-empty cells under recognizable column headers (`email`, `phone`, `ssn`, `dob`, `address`, `card_number`, name columns ...) count too, without double counting a value the patterns already found. Each file gets a plain-language severity: High (any government, card or bank identifier, or three or more categories), Medium (two), Low (one). `.gitignore` reports sensitive filename/directory **metadata clues**, not proof of PII. Unsupported files are ranked but never opened for inspection. The console prints categories with occurrence counts, never matched values, and `outputs/inspection_report.csv` saves the same counts per file as a review list. Nothing is ever permanently deleted by this program; see *Reviewing and cleaning up*.
+Verification also counts labeled passwords, usernames, and API keys in supported text and configuration files, including `.env` and `.env.*`. Recognized CSV and TSV columns work too, and common empty values, placeholders, and environment-variable references are skipped. Password and API-key matches receive High severity. These checks recognize field labels and assignments, so arbitrary unlabeled secrets can be missed.
+
+`inspection.inspect_file` opens every file through `scanner.safe_open`, which closes the gap between checking a path and opening it: it validates containment and every path component, records which file that is (device and inode) and that it is a regular file, opens it without following links (`O_NOFOLLOW` where the OS has it), confirms the open descriptor is the same file, and on Windows confirms the open handle's real path (`GetFinalPathNameByHandleW`) is still inside the root. A file swapped for a link or another file in between is refused and reported as a failed inspection. Every reader then works from that one open handle and reads at most the byte cap. Readers turn each format into bounded text: plain text with BOM detection, a UTF-16 heuristic, strict UTF-8 and a Windows-1252 fallback (the detected encoding is recorded); Office documents from their XML parts (streamed with the byte cap, never trusting declared sizes); PDFs page by page (at most 50 pages) when pypdf is installed, OCRing the images of pages that have almost no text (scans) when OCR is available; images by OCR (scaled to at most 3000 px, 30 s each); legacy `.doc/.xls/.ppt/.msg` OLE files by recovering their 8-bit and UTF-16 text runs (a `strings`-style reader, not a full parser); zip archives member by member (at most 50 readable members, nested archives and encrypted members skipped); email headers and text bodies; vCard and calendar names. Checks then count email; US and international phone numbers; SSN-like numbers (an impossible structure such as area 000, 666 or 9xx, group 00 or serial 0000 counts only when the line labels it as an SSN); labeled names, dates of birth, passport, driver's-license and bank-account numbers; ABA routing numbers that pass their checksum; IBANs that pass mod-97; street addresses; credit-card numbers that pass the Luhn checksum; and personal **schedules**: lines with a date, a time and an appointment word (doctor, dentist, pick up, flight, interview ...) and calendar events that have a start time plus a location or attendee. CSV/TSV uses `csv.DictReader`: non-empty cells under recognizable column headers (`email`, `phone`, `ssn`, `dob`, `address`, `card_number`, name columns ...) count too, without double counting a value the patterns already found. Each file gets a plain-language severity: High (any government, card or bank identifier, password, API key, or three or more categories), Medium (two), Low (one). `.gitignore` reports sensitive filename/directory **metadata clues**, not proof of PII. Unsupported files are ranked but never opened for inspection. The console prints categories with occurrence counts, never matched values, and `outputs/inspection_report.csv` saves the same counts per file as a review list. Nothing is ever permanently deleted by this program; see *Reviewing and cleaning up*.
 
 Statuses distinguish detected indicators, no supported indicators, unsupported inspection and failed inspection. Truncation is reported. No indicators **does not prove absence of PII**. Rules have false positives/negatives, identifier checks are structural (a valid checksum does not prove a real account), OCR misreads small or stylized text and is slow, the legacy-file reader can miss text stored in unusual ways, schedule detection is English-only and keyword-based, and encoding detection is heuristic.
 
@@ -354,9 +348,9 @@ Everything the terminal app does is also available in a window: `run.bat` option
 | **Scan a folder** | Choose a folder (Browse, quick picks for the synthetic demo, Documents, Downloads ...), preview its tree, tick "I own this folder or am authorized to audit it" (the equivalent of `select`), choose how many top files to verify, and scan. Summary tiles, a filterable ranked table (above threshold, new/changed, type, folder; sortable columns; load more), open file or folder, HTML report, and the verification table (counts only). | Score distribution with the decision threshold, riskiest folders, indicators found |
 | **Full computer** | Lists fixed drives and any interrupted earlier scan. Starting needs the word **SCAN** typed in a dialog; reading file contents afterwards needs **INSPECT** typed in a second dialog. Declining opens nothing. | Same as above, for the full scan |
 | **Review** | The verified files: open, open folder, keep (is PII), not PII, quarantine (with confirmation), Recycle Bin (with confirmation), skip; restore from quarantine. Decisions are saved as training labels. | Files by severity (status colors, always labeled) |
-| **Models** | Edit epochs, learning rate, filters, dropout, and batch size. Train with those settings or use **Auto-tune and retrain**. Learning checks include shuffled-label control, seed study, and hyperparameter sweep. | Confusion matrix, full precision–recall curve, keyword baseline comparison, Recall@K, loss, validation AUC, calibration, and mistakes by path family |
+| **Models** | Configure parameters, generate a dataset, train a fresh experiment, and explicitly evaluate or activate a saved checkpoint. History supports notes, comparisons and exports. | Loss, validation AUC, confusion matrix, precision?recall, Recall@K, calibration and training diagnostics |
 
-**Auto-tune and retrain** compares your settings with three variants on the same training and validation split. Each variant changes one of learning rate, filter count, or dropout. The app trains the validation winner, evaluates it on held-out synthetic paths, and saves its checkpoint. The selected values appear in the editable fields for the current session. Click **Generate data and retrain** to use the exact values you enter.
+**Compare Experiments** overlays curves and highlights different settings. Comparison warnings flag differences in data, training seeds, feedback and evaluation conditions. Export selected runs to CSV or HTML from History.
 | **Settings** | The same validated scan options as the menu: apply for the session, save to `user_settings.json`, reset; open `config.py` or the outputs folder; light or dark theme. | |
 | **Log** | Everything the engine prints (training tables, experiment output, errors with details). | |
 
@@ -417,11 +411,11 @@ Passing a folder to `scan` is the authorization for that folder (like selecting 
 
 Lesson 36 delivers the real trainable CPU CNN, reproducible content-ground-truth data, family-disjoint evaluation, model persistence, shared two-mode inference, root-locked navigation, drive discovery, incremental ranked reports, explicit broad-scan approvals, limited deterministic verification, tests and synthetic demo.
 
-Lesson 41 extensions now implemented (confirm against your course rubric): a larger dataset with realistic and multilingual families, repeated-seed experiments, a shuffled-label control, error analysis, calibration evaluation, a validation-only hyperparameter sweep of the same CNN, resumable scans with change tracking, additional parsers (Office, PDF, zip, email, contacts, calendars), address and identifier verification, and learning from your own review decisions. Also implemented since: race-safe file opening, schedule verification, legacy Office/Outlook files, and OCR for images and scanned PDFs. Remaining ideas: a full OLE parser, non-English schedule words, and directory-level race protection during traversal (files are protected at open time). This checkpoint prioritizes likely PII; it does not certify file safety.
+Lesson 41 extensions now implemented (confirm against your course rubric): a larger dataset with realistic and multilingual families, repeated-seed experiments, a shuffled-label control, error analysis, calibration evaluation, saved and compared hyperparameter experiments of the same CNN, baseline comparisons, resumable scans with change tracking, additional parsers (Office, PDF, zip, email, contacts, calendars), address and identifier verification, and learning from your own review decisions. Also implemented since: race-safe file opening, schedule verification, legacy Office/Outlook files, and OCR for images and scanned PDFs. Remaining ideas: a full OLE parser, non-English schedule words, and directory-level race protection during traversal (files are protected at open time). This checkpoint prioritizes likely PII; it does not certify file safety.
 
 ## Verification in the development environment
 
-The original synthetic demo was run on Windows, Python 3.14 and PyTorch 2.15.0+cpu. The later changes were developed on Linux (Python 3.13, PyTorch 2.15.0 from PyPI, pypdf 7.1.1): all 62 `unittest` tests pass with four Windows-only tests skipped (junction boundary, fixed-drive discovery, Recycle Bin and the open-handle path check), OCR was tested with Tesseract 5.3, and the suite also passes with no optional packages installed, the menu, navigator, review, settings and command line were driven with scripted input and in a real terminal, and the HTML report was rendered in a browser at desktop and phone widths. **They have not been run on Windows here**: the CI workflow runs the whole suite, including the Windows-only tests, on Windows for every push, and `run.bat`, `tree.com`, the Recycle Bin and console colors still deserve a quick manual check.
+The original synthetic demo was run on Windows, Python 3.14 and PyTorch 2.15.0+cpu. The later changes were developed on Linux (Python 3.13, PyTorch 2.15.0 from PyPI, pypdf 7.1.1): all 86 `unittest` tests pass with four Windows-only tests skipped (junction boundary, fixed-drive discovery, Recycle Bin and the open-handle path check), OCR was tested with Tesseract 5.3, and the suite also passes with no optional packages installed, the menu, navigator, review, settings and command line were driven with scripted input and in a real terminal, and the HTML report was rendered in a browser at desktop and phone widths. **They have not been run on Windows here**: the CI workflow runs the whole suite, including the Windows-only tests, on Windows for every push, and `run.bat`, `tree.com`, the Recycle Bin and console colors still deserve a quick manual check.
 
-Default-seed results on the current synthetic corpus (held-out test, 432 paths): precision 0.797, recall 0.857, F1 0.826, ROC AUC 0.945; the all-positive baseline F1 is 0.667. Five consecutive seeds gave F1 0.851 +/- 0.016 (range 0.826-0.873) and AUC 0.931 +/- 0.017. The shuffled-label control scored AUC 0.45 against 0.95 for real labels, so the CNN learns from the labels rather than memorizing. The sweep confirmed the default architecture (32 filters, kernel 5, dropout 0.2) as best on validation. Calibration: expected calibration error is 0.12; validation is nearly separable, so the fitted temperature stays at 1.0; the remaining over-confidence most likely comes from decoy families that happen to be rarer in validation than in test. The error analysis attributes most mistakes to those decoys (for example benign `reports/weather` files and PII-bearing files named only `records` or in other languages), which no path-only model can separate; this is why verification reads the contents of the top files. Scores here are on synthetic data and do not establish real-world accuracy. No broad real-drive traversal or real personal-file inspection was performed. NumPy is included in the dependencies to prevent PyTorch missing-NumPy startup warnings.
+Final-model results are in section 3. Historical default-seed results on the checkpoint synthetic corpus (held-out test, 432 paths): precision 0.797, recall 0.857, F1 0.826, ROC AUC 0.945; the all-positive baseline F1 is 0.667. Five consecutive seeds gave F1 0.851 +/- 0.016 (range 0.826-0.873) and AUC 0.931 +/- 0.017. The shuffled-label control scored AUC 0.45 against 0.95 for real labels, so the CNN learns from the labels rather than memorizing. The sweep confirmed the default architecture (32 filters, kernel 5, dropout 0.2) as best on validation. Calibration: expected calibration error is 0.12; validation is nearly separable, so the fitted temperature stays at 1.0; the remaining over-confidence most likely comes from decoy families that happen to be rarer in validation than in test. The error analysis attributes most mistakes to those decoys (for example benign `reports/weather` files and PII-bearing files named only `records` or in other languages), which no path-only model can separate; this is why verification reads the contents of the top files. Scores here are on synthetic data and do not establish real-world accuracy. No broad real-drive traversal or real personal-file inspection was performed. NumPy is included in the dependencies to prevent PyTorch missing-NumPy startup warnings.
 

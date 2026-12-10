@@ -1,13 +1,13 @@
 """End-to-end synthetic-only checkpoint. Never discovers or scans real drives."""
 import config
-from generate_data import generate
-from train import train
+from generate_data import generate_demo
 from inference import scan, print_inspections, Predictor
 
 
 def main():
-    generate()
-    train()
+    if not (config.OUTPUT_DIRECTORY / "model.pt").is_file():
+        raise SystemExit("Activate a saved checkpoint before running the demo. See Models → History.")
+    generate_demo()
     predictor = Predictor()
     print("\nMODE 1: synthetic controlled scan")
     print_inspections(scan([config.TEST_DIRECTORY], predictor=predictor), approved=True)

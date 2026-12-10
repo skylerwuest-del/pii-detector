@@ -73,6 +73,56 @@ class Base(unittest.TestCase):
 
 
 class InspectionTests(Base):
+    def test_credential_indicators_report_counts_without_values(self):
+        from inference import write_inspection_report
+
+        values = ("avery_sandbox", "DemoOnly!Secret", "synthetic-key-0042")
+        expected = {"Password": 1, "Username": 1, "API Key": 1}
+        samples = {
+            ".env.local": 'DB_USERNAME={}\nDB_PASSWORD="{}"\nSEARCH_API_KEY={}\n',
+            "settings.json": '{{"username": "{}", "password": "{}", "apiKey": "{}"}}',
+            "accounts.csv": "username,password,api_key\n{},{},{}\n",
+        }
+        results = []
+        for filename, sample in samples.items():
+            with self.subTest(filename=filename):
+                path = self.root / filename
+                path.write_text(sample.format(*values), encoding="utf-8")
+                result = inspect_file(path, self.root)
+                self.assertEqual(result["counts"], expected)
+                self.assertEqual(result["severity"], "High")
+                results.append(({"path": path, "root": self.root, "score": 0.5}, result))
+
+        report = write_inspection_report(results).read_text(encoding="utf-8")
+        self.assertIn("Password=1;Username=1;API Key=1", report)
+        for value in values:
+            self.assertNotIn(value, repr(results))
+            self.assertNotIn(value, report)
+
+    def test_credential_templates_and_blank_fields_stay_quiet(self):
+        for filename, sample in {
+            ".env.example": "USERNAME=\nPASSWORD=changeme\nAPI_KEY=${SERVICE_API_KEY}\n",
+            "settings.json": '{"username": null, "password": "", "api_key": "<insert key>"}',
+            "accounts.tsv": "username\tpassword\tapi_key\n\t[redacted]\tyour_api_key_here\n",
+        }.items():
+            with self.subTest(filename=filename):
+                path = self.root / filename
+                path.write_text(sample, encoding="utf-8")
+                self.assertEqual(inspect_file(path, self.root)["counts"], {})
+
+    def test_credentials_in_bold_email_labels(self):
+        path = self.root / "onboarding.eml"
+        path.write_text(
+            "Subject: Demo onboarding\nContent-Type: text/plain; charset=utf-8\n\n"
+            "- **Temporary Username:** demo_user\n"
+            "- **Temporary Password:** Fake$Demo!Pass\n"
+            "- **API Key**: synthetic-demo-key\n",
+            encoding="utf-8",
+        )
+        result = inspect_file(path, self.root)
+        self.assertEqual(result["counts"], {"Password": 1, "Username": 1, "API Key": 1})
+        self.assertEqual(result["severity"], "High")
+
     def test_ssn_structure_and_label(self):
         self.assertEqual(count_indicators("ref 000-12-3456")["SSN"], 0)       # Impossible area, unlabeled.
         self.assertEqual(count_indicators("SSN: 000-12-3456")["SSN"], 1)      # Labeled: counted.
@@ -273,6 +323,43 @@ class ReviewTests(Base):
 
 
 class TrainingExtrasTests(Base):
+    def test_invalid_experiment_inputs_explain_the_problem(self):
+        from experiment_settings import validate
+
+        with self.assertRaisesRegex(ValueError, "Kernel size"):
+            validate({"KERNEL_SIZE": 9, "MAX_PATH_LENGTH": 8, "PADDING": 0})
+        with self.assertRaisesRegex(ValueError, "sum to 1"):
+            validate({"TRAIN_SPLIT": 0.80}, dataset=True)
+        with self.assertRaisesRegex(ValueError, "family per label"):
+            validate({"PATH_FAMILIES": 6}, dataset=True)
+
+    def test_independent_benchmark_notes_and_comparison_exports(self):
+        from experiments import evaluate, save_notes
+        from experiment_comparison import comparison_warnings, export_csv, export_html
+
+        data = generate({"PATH_FAMILIES": 24, "EXAMPLES_PER_FAMILY": 1})
+        first = train.train(1, seed=21, name="Starting run")
+        second = train.train(1, seed=22, name="Changed seed")
+        first = save_notes(first["id"], {"hypothesis": "My <hypothesis>"})
+        benchmark = self.base / "benchmark.csv"
+        benchmark.write_text(f"path,label\n{data['train'][0]['path']},1\nmanual/reference.txt,0\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            evaluate(first["id"], benchmark)
+        benchmark.write_text("path,label\nindependent/receipt.txt,1\nindependent/manual.txt,0\n", encoding="utf-8")
+        first = evaluate(first["id"], benchmark)
+        condition = next(iter(first["evaluations"].values()))["condition"]
+        self.assertEqual((condition["kind"], condition["examples"]), ("external_benchmark", 2))
+        warnings = " ".join(comparison_warnings([first, second]))
+        self.assertIn("training seed", warnings)
+        self.assertIn("evaluation conditions", warnings)
+        csv_path, html_path = self.base / "comparison.csv", self.base / "comparison.html"
+        export_csv(csv_path, [first, second])
+        export_html(html_path, [first, second])
+        self.assertIn("training seed", csv_path.read_text(encoding="utf-8-sig"))
+        html = html_path.read_text(encoding="utf-8")
+        self.assertIn("My &lt;hypothesis&gt;", html)
+        self.assertIn('class="difference"', html)
+
     def test_accents_and_metadata_features(self):
         self.assertEqual(fold_accents("nómina/employés"), "nomina/employes")
         folded = PathEncoder(strip_accents=True)
@@ -301,7 +388,7 @@ class TrainingExtrasTests(Base):
         self.assertEqual(families["docs/manual_{id}.txt"]["false_alarms"], 1)
         self.assertIn(("payroll", 1), result["missed_words"])
 
-    def test_feedback_metadata_training_and_sweep(self):
+    def test_feedback_metadata_training(self):
         with patch.object(config, "EXAMPLES_PER_FAMILY", 2):
             generate()
         review.record_feedback(self.root / "my" / "clients.xlsx", self.root, 1, 4000)
@@ -316,10 +403,6 @@ class TrainingExtrasTests(Base):
         self.assertTrue(predictor.uses_metadata)
         self.assertEqual(len(predictor.scores(["a.csv", "b.txt"], [10, 20])), 2)
         self.assertEqual(predictor.scores([]), [])
-        runs = train.sweep(epochs=1, grid={"NUM_FILTERS": [8, 16]})
-        self.assertEqual(len(runs), 2)
-        self.assertEqual(config.NUM_FILTERS, 32)  # Restored after the sweep.
-        self.assertTrue((self.output / "sweep.json").exists())
 
 
 class InterfaceTests(Base):

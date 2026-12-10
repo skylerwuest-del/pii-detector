@@ -65,8 +65,29 @@ ACCOUNT_PATTERN = re.compile(r"(?i)\b(?:bank\s+)?(?:account|acct)\s*(?:no|number
 ROUTING_PATTERN = re.compile(r"(?i)\b(?:routing|aba|rtn)\b[^\n\d]{0,20}(\d{9})(?!\d)")
 IBAN_PATTERN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")
 
+CREDENTIAL_FIELDS = {
+    "Password": r"password|passwd|pwd",
+    "Username": r"user[ _-]?name|login(?:[ _-]name)?",
+    "API Key": r"api[ _-]?key",
+}
+# Accept config and JSON assignments, prefixed names, and bold labels in messages.
+CREDENTIAL_PATTERNS = {
+    category: re.compile(
+        rf"""(?i)(?<![\w.-])(?:[\w.-]*[_-])?(?:{fields})(?:["']|\*\*)?[ \t]*[:=]"""
+        r"""(?:\*\*(?=[ \t]))?[ \t]*"""
+        r"""(?:"([^"\r\n]*)"|'([^'\r\n]*)'|(\$\{[^{}\r\n]+\}|<[^<>\r\n]+>|[^\s"'#,;\[\]}]+))"""
+    )
+    for category, fields in CREDENTIAL_FIELDS.items()
+}
+CREDENTIAL_PLACEHOLDER = re.compile(
+    r"(?i)(?:null|none|n/?a|undefined|redacted|\[redacted\]|\*+|"
+    r"change[_ -]?me|replace[_ -]?me|example|placeholder|"
+    r"your[_ -](?:password|user[_ -]?name|api[_ -]?key)(?:[_ -]here)?|"
+    r"<[^<>]+>|\$\{[^{}]+\}|\$[A-Z_][A-Z0-9_]*)"
+)
 CATEGORIES = ["Email", "Phone", "SSN", "Name", "Credit Card", "Date of Birth", "Address",
-              "Passport", "Driver's License", "Bank Account", "IBAN", "Schedule"]
+              "Passport", "Driver's License", "Bank Account", "IBAN", "Schedule",
+              *CREDENTIAL_FIELDS]
 # A personal schedule: a dated, timed entry about a person's own appointment or whereabouts.
 SCHEDULE_DATE = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2})"
 SCHEDULE_LINE = re.compile(
@@ -76,7 +97,8 @@ SCHEDULE_LINE = re.compile(
 CALENDAR_EVENT = re.compile(r"BEGIN:VEVENT(?:(?!END:VEVENT).)*?DTSTART(?:(?!END:VEVENT).)*?(?:LOCATION|ATTENDEE)(?:(?!END:VEVENT).)*?END:VEVENT"
                             r"|BEGIN:VEVENT(?:(?!END:VEVENT).)*?(?:LOCATION|ATTENDEE)(?:(?!END:VEVENT).)*?DTSTART(?:(?!END:VEVENT).)*?END:VEVENT",
                             re.S)
-HIGH_RISK = {"SSN", "Credit Card", "Passport", "Driver's License", "Bank Account", "IBAN"}
+HIGH_RISK = {"SSN", "Credit Card", "Passport", "Driver's License", "Bank Account", "IBAN",
+             "Password", "API Key"}
 
 # CSV/TSV column names that make non-empty cells indicators even without a recognizable pattern.
 COLUMN_CATEGORIES = {
@@ -89,9 +111,12 @@ COLUMN_CATEGORIES = {
     "driver_license": "Driver's License", "license_number": "Driver's License",
     "account_number": "Bank Account", "bank_account": "Bank Account", "routing_number": "Bank Account",
     "iban": "IBAN", "appointment": "Schedule", "appointment_time": "Schedule",
+    "password": "Password", "passwd": "Password", "pwd": "Password",
+    "username": "Username", "user_name": "Username", "login": "Username", "login_name": "Username",
+    "api_key": "API Key", "apikey": "API Key",
 }
 TEXT_EXTENSIONS = {".txt", ".csv", ".tsv", ".log", ".md", ".json", ".xml", ".ini", ".cfg",
-                   ".yaml", ".yml", ".gitignore", ".ics", ".vcf"}
+                   ".yaml", ".yml", ".gitignore", ".env", ".ics", ".vcf"}
 OFFICE_EXTENSIONS = {".docx", ".xlsx", ".pptx"}
 # Pre-2007 Office and Outlook files are OLE compound files; text is recovered as strings.
 LEGACY_EXTENSIONS = {".doc", ".xls", ".ppt", ".msg"}
@@ -327,12 +352,20 @@ def read_archive(handle, budget):
 # ---------- counting ----------
 def extension_of(path):
     path = Path(path)
-    return ".gitignore" if path.name.lower() == ".gitignore" else path.suffix.lower()
+    name = path.name.lower()
+    if name == ".env" or name.startswith(".env."):
+        return ".env"
+    return ".gitignore" if name == ".gitignore" else path.suffix.lower()
 
 
 def supported(path):
     extension = extension_of(path)
     return extension in config.SUPPORTED_EXTENSIONS and extension in READABLE_EXTENSIONS
+
+
+def has_credential_value(value):
+    value = value.strip()
+    return bool(value) and not CREDENTIAL_PLACEHOLDER.fullmatch(value)
 
 
 def count_indicators(text):
@@ -347,6 +380,11 @@ def count_indicators(text):
     counts["Bank Account"] = len(ACCOUNT_PATTERN.findall(text)) + sum(aba_valid(n) for n in ROUTING_PATTERN.findall(text))
     counts["IBAN"] = sum(iban_valid(m.group()) for m in IBAN_PATTERN.finditer(text))
     counts["Schedule"] = len(SCHEDULE_LINE.findall(text)) + len(CALENDAR_EVENT.findall(text))
+    for category, pattern in CREDENTIAL_PATTERNS.items():
+        counts[category] = sum(
+            has_credential_value(double_quoted or single_quoted or bare)
+            for double_quoted, single_quoted, bare in pattern.findall(text)
+        )
     return {name: min(COUNT_CAP, counts.get(name, 0)) for name in CATEGORIES}
 
 
@@ -359,7 +397,7 @@ def count_table_columns(text, delimiter, counts):
             if not field or not isinstance(value, str) or not value.strip():
                 continue
             category = COLUMN_CATEGORIES.get(re.sub(r"[\s'-]+", "_", field.strip().lower()))
-            if category:
+            if category and (category not in CREDENTIAL_FIELDS or has_credential_value(value)):
                 columns[category] += 1
     for category, cells in columns.items():  # max(), not a sum: one value must not count twice.
         counts[category] = min(COUNT_CAP, max(counts[category], cells))
@@ -406,7 +444,11 @@ def inspect_file(path, root):
                 result["encoding"] = encoding
         result["truncated"] = truncated
         if Path(path).name.lower() == ".gitignore":
-            clue = bool(re.search(r"(?i)payroll|personnel|contacts|private|employee", text))
+            patterns = [entry.strip() for entry in text.splitlines() if entry.strip()
+                        and not entry.lstrip().startswith(("#", "!"))]
+            clue = any(re.search(r"(?i)payroll|personnel|contacts|private|employee|"
+                                 r"credentials?|secrets?|api[ _-]?keys?|(?:^|/)\.env(?:\.|$)", entry)
+                       for entry in patterns)
             result.update(status="Metadata clues detected" if clue else "No supported metadata clues detected",
                           indicators={"Sensitive pattern metadata clue (not proof of PII)": clue},
                           counts={}, severity="Low" if clue else "None")

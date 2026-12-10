@@ -62,6 +62,27 @@ class EngineHookTests(Base):
         self.assertTrue((config.TEST_DIRECTORY / "Documents" / "employees.csv").is_file())
         self.assertFalse(config.DATA_DIRECTORY.exists())
 
+    def test_demo_populates_an_existing_tree_and_preserves_existing_files(self):
+        from generate_data import generate_demo
+        from inspection import inspect_file
+
+        root = config.TEST_DIRECTORY
+        existing = root / "Documents" / "personal_notes.txt"
+        existing.parent.mkdir(parents=True)
+        existing.write_text("Existing notes", encoding="utf-8")
+
+        generate_demo()
+        generate_demo()
+
+        self.assertEqual(existing.read_text(encoding="utf-8"), "Existing notes")
+        shared = root / "Documents" / "Projects" / "Capstone" / "Shared"
+        self.assertTrue(inspect_file(shared / "Volunteer sign-up.csv", root)["indicators"]["Phone"])
+        for filename in ("Volunteer sign-up - blank.csv", "Inventory.csv"):
+            result = inspect_file(shared / filename, root)
+            self.assertEqual(result["status"], "No supported PII indicators detected")
+        bill = root / "Documents" / "Household" / "Bills" / "Utility statement.txt"
+        self.assertTrue(inspect_file(bill, root)["indicators"]["Bank Account"])
+
     def test_scan_progress_callback_and_histogram(self):
         seen = []
         scan([self.root_dir], predictor=Predictor(self.checkpoint()), quiet=True,
@@ -113,18 +134,36 @@ class EngineHookTests(Base):
         self.assertEqual(train.keyword_prediction("HR/NÓMINA-2026.csv"), 1)
         self.assertEqual(train.keyword_prediction("docs/contactsheet.csv"), 0)
 
-    def test_auto_tune_evaluates_only_winner_on_test_and_saves_settings(self):
+    def test_experiments_train_once_and_evaluate_archived_dataset_explicitly(self):
+        from experiments import activate, evaluate, get_run, list_runs
         with patch.object(config, "EXAMPLES_PER_FAMILY", 2):
             generate()
+        active = self.checkpoint().read_bytes()
         with patch.object(train, "run_training", wraps=train.run_training) as run:
-            result = train.train(1, parameters={"num_filters": 8, "batch_size": 16}, auto_tune=True)
-        self.assertEqual([call.kwargs.get("validation_only", False) for call in run.call_args_list],
-                         [True, True, True, True, False])
-        self.assertEqual(result["parameters"]["batch_size"], 16)
-        self.assertEqual(result["recall_at_k"][-1], [result["test_examples"], 1])
-        self.assertIn("confusion", result["keyword_baseline"])
-        self.assertTrue((self.output / "training_metrics.json").is_file())
-        Predictor(self.output / "model.pt")
+            first = train.train(1, parameters={"num_filters": 8, "batch_size": 16,
+                                               "stride": 2, "padding": 0, "max_path_length": 80,
+                                               "auto_tune_threshold": False, "prediction_threshold": .42})
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(first["validation"]["parameters"]["batch_size"], 16)
+        self.assertEqual(first["evaluations"], {})
+        self.assertEqual(first["validation"]["recall_at_k"][-1], [first["dataset"]["counts"]["validation"], 1])
+        self.assertEqual((self.output / "model.pt").read_bytes(), active)
+        second = train.train(1, parameters={"num_filters": 9})
+        self.assertEqual(first["dataset"]["id"], second["dataset"]["id"])
+        self.assertEqual(len(list_runs()), 2)
+        generate({"DATASET_SEED": 3, "EXAMPLES_PER_FAMILY": 1})
+        evaluated = evaluate(first["id"])
+        heldout = next(iter(evaluated["evaluations"].values()))
+        self.assertEqual(heldout["condition"]["kind"], "synthetic_test")
+        self.assertEqual(heldout["examples"], first["dataset"]["counts"]["test"])
+        self.assertEqual(get_run(second["id"])["evaluations"], {})
+        self.assertEqual((self.output / "model.pt").read_bytes(), active)
+        activate(first["id"])
+        predictor = Predictor(self.output / "model.pt")
+        self.assertEqual(predictor.threshold, .42)
+        self.assertEqual(predictor.model.conv.stride, (2,))
+        self.assertEqual(predictor.model.conv.padding, (0,))
+        self.assertEqual(predictor.encoder.max_length, 80)
 
 
 @unittest.skipUnless(DISPLAY, "Tkinter display not available")
@@ -148,12 +187,13 @@ class GuiTests(Base):
 
     def test_quick_picks_select_a_folder_and_reset_authorization(self):
         tab = self.app.scan_tab
+        config.TEST_DIRECTORY.mkdir()
         tab.folder.set(str(self.root_dir))
         tab.authorized.set(True)
         tab.update_buttons()
         tab.pick_demo()
         self.assertEqual(Path(tab.folder.get()), config.TEST_DIRECTORY)
-        self.assertTrue(config.TEST_DIRECTORY.is_dir())
+        self.assertTrue((config.TEST_DIRECTORY / "Downloads" / "Shopping" / "Return label.txt").is_file())
         self.assertFalse(tab.authorized.get())
         self.assertTrue(tab.scan_button.instate(["disabled"]))
         tab.pick_folder(self.root_dir)
@@ -260,19 +300,33 @@ class GuiTests(Base):
         self.assertEqual(config.TOP_K_FILES, config.DEFAULTS["TOP_K_FILES"])
         self.assertFalse(config.USER_SETTINGS_FILE.exists())
 
-    def test_model_tab_training_and_checks(self):
-        with patch.object(config, "EXAMPLES_PER_FAMILY", 2), patch.object(config, "EPOCHS", 2):
-            self.app.model_tab.epochs.set(2)
-            self.app.model_tab.retrain()
-            self.tk.update()
-            self.assertTrue((config.OUTPUT_DIRECTORY / "model.pt").is_file())
-            self.assertEqual(len(self.app.model_tab.live), 2)  # Live chart updates, one per epoch.
-            self.assertNotEqual(self.app.model_tab.cards["f1"].value.cget("text"), "-")
-            self.assertTrue(self.app.model_tab.loss.has_data() and self.app.model_tab.confusion.has_data())
-            self.assertTrue(self.app.model_tab.pr.has_data() and self.app.model_tab.recall_at_k.has_data())
-            self.assertEqual(len(self.app.model_tab.baseline.get_children()), 2)
-            self.app.model_tab.control()
-            self.assertEqual([label for label, _ in self.app.model_tab.experiment.items], ["real labels", "shuffled labels"])
+    def test_model_tab_manual_workflow(self):
+        tab = self.app.model_tab
+        self.assertEqual([tab.views.tab(page, "text") for page in tab.views.tabs()],
+                         ["Dataset", "Training", "Notes", "History", "Diagnostics", "Errors and baseline"])
+        for key, value in (("PATH_FAMILIES", 24), ("EXAMPLES_PER_FAMILY", 2), ("EPOCHS", 2)):
+            tab.parameters[key].set(str(value))
+        tab.generate_dataset()
+        self.assertTrue((config.DATA_DIRECTORY / "dataset.json").is_file())
+        self.assertFalse((config.OUTPUT_DIRECTORY / "model.pt").exists())
+        tab.train_model()
+        self.tk.update()
+        self.assertFalse((config.OUTPUT_DIRECTORY / "model.pt").exists())
+        self.assertEqual(len(tab.live), 2)
+        self.assertTrue(tab.loss.has_data() and tab.confusion.has_data())
+        self.assertTrue(tab.pr.has_data() and tab.recall_at_k.has_data())
+        tab.evaluate_model()
+        self.assertTrue(tab.cohort.get().startswith("Synthetic test"))
+        tab.activate()
+        self.assertTrue((config.OUTPUT_DIRECTORY / "model.pt").is_file())
+        tab.parameters["LEARNING_RATE"].set("0.001")
+        tab.train_model()
+        tab.run_list.selection_set(0, 1)
+        with patch("gui.webbrowser.open") as browser:
+            tab.compare()
+        browser.assert_called_once()
+        export = config.OUTPUT_DIRECTORY / "experiment_comparison.html"
+        self.assertIn("Training loss", export.read_text(encoding="utf-8"))
 
     def test_theme_switch_and_charts(self):
         from gui_charts import nice_ticks, LineChart, BarChart

@@ -12,8 +12,6 @@ import contextlib
 import csv
 import datetime
 import io
-import json
-import math
 import os
 import queue
 import subprocess
@@ -489,12 +487,11 @@ class ScanTab(ttk.Frame):
 
     def pick_demo(self):
         from generate_data import generate_demo
-        if not config.TEST_DIRECTORY.exists():
-            try:
-                generate_demo()
-            except OSError as error:
-                messagebox.showerror(APP_TITLE, f"Could not create the synthetic demo. {error}")
-                return
+        try:
+            generate_demo()
+        except (OSError, ValueError) as error:
+            messagebox.showerror(APP_TITLE, f"Could not create the synthetic demo. {error}")
+            return
         self.pick_folder(config.TEST_DIRECTORY)
 
     def browse(self):
@@ -537,7 +534,7 @@ class ScanTab(ttk.Frame):
             top = int(self.top.get())
         except (tk.TclError, ValueError):
             top = config.TOP_K_FILES
-        if not self.app.require_model(lambda: self.scan()):
+        if not self.app.require_model():
             return
         verify = self.verify.get()
         self.progress.start(12)
@@ -635,7 +632,7 @@ class FullScanTab(ttk.Frame):
                 + "\n\nThis can take a long time. Cancel stops it and keeps finished work.", "SCAN"):
             self.app.log("Full scan cancelled: nothing was scanned.\n")
             return
-        if not self.app.require_model(self.start):
+        if not self.app.require_model():
             return
         self.progress.start(12)
 
@@ -862,263 +859,390 @@ class ReviewTab(ttk.Frame):
 
 
 class ModelTab(ttk.Frame):
-    """Training with live charts, held-out results, calibration, error analysis and learning checks."""
+    """Manual experiment setup, saved runs, and explicitly selected evaluation."""
     def __init__(self, master, app):
         super().__init__(master, padding=12)
-        self.app = app
-        top = ttk.Frame(self)
-        top.pack(fill="x")
-        self.status = ttk.Label(top, text="", style="Bold.TLabel")
-        self.status.pack(fill="x")
-        top.bind("<Configure>", lambda event: self.status.configure(wraplength=event.width))
-        cards = ttk.Frame(self)
-        cards.pack(fill="x", pady=8)
-        self.cards = {}
-        for key, label in (("f1", "Test F1"), ("recall", "Recall"), ("precision", "Precision"), ("auc", "ROC AUC"),
-                           ("threshold", "Threshold"), ("ece", "Calibration error"), ("feedback", "Feedback labels")):
-            card = Card(cards, label)
-            card.pack(side="left", fill="x", expand=True, padx=(0, 8))
-            self.cards[key] = card
+        from experiment_settings import FIELDS, defaults
+        from experiments import NOTES
 
+        self.app = app
+        self.live = []
+        self.runs = []
+        self.displayed = None
+        self.status = ttk.Label(self, text="", style="Bold.TLabel", wraplength=1000)
+        self.status.pack(fill="x")
+        self.dataset = ttk.Label(self, text="", wraplength=1000)
+        self.dataset.pack(fill="x", pady=(2, 6))
         actions = ttk.Frame(self)
         actions.pack(fill="x")
-        ttk.Button(actions, text="Generate data and retrain", style="Accent.TButton", command=self.retrain).pack(side="left")
-        ttk.Button(actions, text="Auto-tune and retrain", command=lambda: self.retrain(auto_tune=True)).pack(side="left", padx=6)
-        self.progress = ttk.Progressbar(actions, mode="determinate", length=120)
-        self.progress.pack(side="right")
-
-        settings = ttk.Frame(self)
-        settings.pack(fill="x", pady=(6, 0))
-        ttk.Label(settings, text="Epochs").pack(side="left", padx=(0, 4))
-        self.epochs = tk.IntVar(value=config.EPOCHS)
-        ttk.Spinbox(settings, from_=1, to=500, textvariable=self.epochs, width=5).pack(side="left")
-        self.parameters = {}
-        for key, label, value, parser, low, high in (
-            ("learning_rate", "Learning rate", config.LEARNING_RATE, float, 1e-8, 1),
-            ("num_filters", "Filters", config.NUM_FILTERS, int, 1, 512),
-            ("dropout_rate", "Dropout", config.DROPOUT_RATE, float, 0, 0.99),
-            ("batch_size", "Batch size", config.BATCH_SIZE, int, 1, 1024),
+        for label, command in (
+            ("Generate Dataset", self.generate_dataset), ("Train Model", self.train_model),
+            ("Evaluate Saved Model", self.evaluate_model), ("Compare Experiments", self.compare),
+            ("Reset Parameters to Defaults", self.reset_parameters),
         ):
-            variable = tk.StringVar(value=str(value))
-            self.parameters[key] = (variable, label, parser, low, high)
-            ttk.Label(settings, text=label).pack(side="left", padx=(12, 4))
-            ttk.Entry(settings, textvariable=variable, width=8).pack(side="left")
-
-        views = ttk.Notebook(self)
-        views.pack(fill="both", expand=True, pady=(10, 0))
-        evaluation = ttk.Frame(views)
-        grid = ttk.Frame(views)
-        checks = ttk.Frame(views)
-        views.add(evaluation, text="Evaluation")
-        views.add(grid, text="Training and diagnostics")
-        views.add(checks, text="Learning checks")
-        self.views, self.evaluation_view, self.training_view = views, evaluation, grid
-        for panel in (grid, evaluation):
-            for index in range(2):
-                panel.columnconfigure(index, weight=1, uniform="charts")
-                panel.rowconfigure(index, weight=1, uniform="charts")
-        check_actions = ttk.Frame(checks)
-        check_actions.pack(fill="x", pady=6)
-        ttk.Button(check_actions, text="Shuffled-label control", command=self.control).pack(side="left", padx=4)
-        self.seeds = tk.IntVar(value=5)
-        ttk.Button(check_actions, text="Seed study", command=self.seed_study).pack(side="left", padx=(4, 2))
-        ttk.Spinbox(check_actions, from_=2, to=20, textvariable=self.seeds, width=3).pack(side="left")
-        ttk.Button(check_actions, text="Hyperparameter sweep", command=self.sweep).pack(side="left", padx=4)
+            ttk.Button(actions, text=label, command=command).pack(side="left", padx=(0, 5))
+        self.progress = ttk.Progressbar(actions, mode="determinate", length=100)
+        self.progress.pack(side="right", fill="x")
+        self.views = ttk.Notebook(self)
+        self.views.pack(fill="both", expand=True, pady=(8, 0))
+        pages = {name: ttk.Frame(self.views, padding=8)
+                 for name in ("Dataset", "Training", "Notes", "History", "Diagnostics",
+                              "Errors and baseline")}
+        for name, page in pages.items():
+            self.views.add(page, text=name)
+        self.training_view = pages["Diagnostics"]
+        self.history_view = pages["History"]
+        self.parameters = {}
+        help_by_tab = {}
+        for name, columns in (("Dataset", 2), ("Training", 3)):
+            page = pages[name]
+            for column in range(columns):
+                page.columnconfigure(column, weight=1)
+            help_by_tab[name] = tk.StringVar(value="Select a field to see what it controls.")
+            ttk.Label(page, textvariable=help_by_tab[name], wraplength=850).grid(
+                row=0, column=0, columnspan=columns, sticky="w", pady=(0, 8))
+        sections = {"Dataset": pages["Dataset"]}
+        for column, (section, title) in enumerate((
+            ("Architecture", "Model architecture"), ("Training", "Training configuration"),
+            ("Classification", "Classification"),
+        )):
+            frame = ttk.LabelFrame(pages["Training"], text=title, padding=8)
+            frame.grid(row=1, column=column, sticky="new", padx=(0, 6))
+            frame.columnconfigure(0, weight=1)
+            sections[section] = frame
+        indices = dict.fromkeys(sections, 0)
+        baseline = defaults()
+        for key, (section, label, explanation) in FIELDS.items():
+            page = sections[section]
+            index = indices[section]
+            indices[section] += 1
+            field = ttk.Frame(page, padding=(0, 2, 8, 2))
+            dataset_field = section == "Dataset"
+            row, column = (1 + index // 2, index % 2) if dataset_field else (index, 0)
+            field.grid(row=row, column=column, sticky="ew")
+            value = baseline[key]
+            if isinstance(value, bool):
+                variable = tk.BooleanVar(value=value)
+                control = ttk.Checkbutton(field, text=label, variable=variable)
+                control.pack(anchor="w")
+            else:
+                variable = tk.StringVar(value=str(value))
+                ttk.Label(field, text=label).pack(side="left", padx=(0, 6))
+                control = (ttk.Combobox(field, textvariable=variable, values=("auc", "loss"), state="readonly", width=9)
+                           if key == "CHECKPOINT_BY" else ttk.Entry(field, textvariable=variable, width=11))
+                control.pack(side="left")
+            help_text = f"{label}. {explanation}"
+            for event in ("<Enter>", "<FocusIn>"):
+                help_var = help_by_tab["Dataset" if dataset_field else "Training"]
+                control.bind(event, lambda _event, var=help_var, text=help_text: var.set(text))
+            self.parameters[key] = variable
+        self.epochs = self.parameters["EPOCHS"]
+        self.name = tk.StringVar()
+        notes = pages["Notes"]
+        ttk.Label(notes, text="Experiment name").pack(anchor="w")
+        ttk.Entry(notes, textvariable=self.name).pack(fill="x")
+        self.notes = {}
+        for row, (key, label) in enumerate(NOTES):
+            panel = ttk.Frame(notes)
+            panel.pack(fill="x", pady=2)
+            ttk.Label(panel, text=label, width=36).pack(side="left", anchor="n")
+            box = tk.Text(panel, height=2, wrap="word", font=charts.FONT)
+            box.pack(side="left", fill="x", expand=True)
+            self.notes[key] = box
+        history = self.history_view
+        ttk.Label(history, text="Select a run to inspect it. Use Ctrl or Shift to select runs for comparison.").pack(anchor="w")
+        self.run_list = tk.Listbox(history, selectmode="extended", exportselection=False, height=9)
+        self.run_list.pack(fill="both", expand=True, pady=4)
+        self.run_list.bind("<<ListboxSelect>>", self.history_selected)
+        row = ttk.Frame(history)
+        row.pack(fill="x")
+        for label, command in (
+            ("Load Parameters and Notes", self.load_parameters), ("Save Edited Notes", self.save_notes),
+            ("Activate Checkpoint", self.activate), ("Evaluate External CSV", self.evaluate_external),
+            ("Export CSV", lambda: self.export(False)), ("Export HTML", lambda: self.export(True)),
+        ):
+            ttk.Button(row, text=label, command=command).pack(side="left", padx=(0, 4))
+        self.metric_summary = tk.StringVar()
+        ttk.Label(history, textvariable=self.metric_summary, wraplength=1000, justify="left").pack(fill="x", pady=6)
+        grid = self.training_view
+        self.diagnostic = ttk.Label(grid, wraplength=1000, justify="left")
+        self.diagnostic.grid(row=0, column=0, columnspan=3, sticky="ew", pady=4)
+        self.cohort = tk.StringVar(value="Synthetic validation")
+        self.cohorts = ttk.Combobox(grid, textvariable=self.cohort, state="readonly")
+        self.cohorts.grid(row=1, column=0, columnspan=3, sticky="ew")
+        self.cohorts.bind("<<ComboboxSelected>>", lambda _event: self.show_metrics())
+        ttk.Label(grid, textvariable=self.metric_summary, wraplength=1000).grid(
+            row=2, column=0, columnspan=3, sticky="ew", pady=4)
         theme = app.theme
-        self.loss = charts.LineChart(grid, title="Loss per epoch", subtitle="lower is better; dashed line = epoch kept",
-                                     x_label="epoch", theme=theme, height=230)
-        self.auc = charts.LineChart(grid, title="Validation ROC AUC per epoch", subtitle="ranking quality on unseen families",
-                                    x_label="epoch", y_range=(0.5, 1.0), theme=theme, height=230)
-        self.reliability = charts.ReliabilityChart(grid, title="Calibration (test)",
-                                                   subtitle="dot size = paths in the score band", theme=theme, height=230)
-        self.confusion = charts.ConfusionChart(evaluation, title="Confusion matrix", subtitle="Held-out paths at the saved threshold",
-                                               theme=theme, height=230)
-        self.pr = charts.RankingChart(evaluation, title="Precision–recall curve", x_label="Recall",
-                                      y_label="Precision", theme=theme)
-        self.recall_at_k = charts.RankingChart(evaluation, title="Recall@K", x_label="Paths reviewed (K)",
-                                               y_label="Recall", integer_x=True, theme=theme)
-        self.recall_at_k.subtitle = "Expected recall when scores tie at the review cutoff"
-        baseline = ttk.Frame(evaluation, padding=12)
-        ttk.Label(baseline, text="Keyword baseline comparison", style="Bold.TLabel").pack(anchor="w")
-        self.baseline_status = ttk.Label(baseline, style="Muted.TLabel")
-        self.baseline_status.pack(anchor="w", pady=(2, 8))
-        baseline.bind("<Configure>", lambda event: self.baseline_status.configure(wraplength=max(100, event.width - 24)))
-        table, self.baseline = make_tree(baseline, [("method", "Method"), ("precision", "Precision"),
-                                                    ("recall", "Recall"), ("f1", "F1")], [120, 75, 65, 60], height=2)
-        table.pack(fill="x")
-        baseline.grid(row=1, column=1, sticky="nsew", padx=4, pady=4)
-        self.errors = charts.BarChart(grid, title="Where mistakes come from", subtitle="test mistakes per path family",
-                                      theme=theme, height=230, max_bars=8)
-        self.experiment = charts.BarChart(checks, title="Learning checks", subtitle="run a check above",
-                                          theme=theme, height=230, value_format=lambda v: f"{v:.3f}", max_bars=12)
-        self.experiment.pack(fill="both", expand=True, padx=4, pady=4)
-        for panel_charts in ((self.confusion, self.pr, self.recall_at_k),
-                             (self.loss, self.auc, self.reliability, self.errors)):
-            for index, chart in enumerate(panel_charts):
-                chart.grid(row=index // 2, column=index % 2, sticky="nsew", padx=4, pady=4)
-                app.charts.append(chart)
-        app.charts.append(self.experiment)
-        self.empty_messages()
+        self.loss = charts.LineChart(grid, title="Training and validation loss", x_label="Epoch", theme=theme)
+        self.auc = charts.LineChart(grid, title="Validation ROC AUC", x_label="Epoch", y_range=(0, 1), theme=theme)
+        self.reliability = charts.ReliabilityChart(grid, title="Calibration", theme=theme)
+        self.confusion = charts.ConfusionChart(grid, title="Confusion matrix", theme=theme)
+        self.pr = charts.RankingChart(grid, title="Precision–recall", x_label="Recall", y_label="Precision", theme=theme)
+        self.recall_at_k = charts.RankingChart(grid, title="Recall@K", x_label="Paths reviewed (K)", y_label="Recall",
+                                               integer_x=True, theme=theme)
+        extra = pages["Errors and baseline"]
+        self.baseline_status = ttk.Label(extra, text="Metrics for the selected evaluation cohort.")
+        self.baseline_status.pack(fill="x")
+        table, self.baseline = make_tree(extra, [("method", "Method"), ("precision", "Precision"), ("recall", "Recall"),
+                                                 ("f1", "F1")], [160, 90, 90, 90], height=2)
+        table.pack(fill="x", pady=4)
+        self.errors = charts.BarChart(extra, title="Errors by path family", max_bars=8, theme=theme)
+        self.errors.pack(fill="both", expand=True)
+        app.charts.append(self.errors)
+        for index, chart in enumerate((self.loss, self.auc, self.reliability, self.confusion, self.pr, self.recall_at_k)):
+            chart.grid(row=3 + index // 3, column=index % 3, sticky="nsew", padx=3, pady=3)
+            grid.columnconfigure(index % 3, weight=1, uniform="charts")
+            grid.rowconfigure(3 + index // 3, weight=1, uniform="charts")
+            app.charts.append(chart)
         self.load()
 
-    def empty_messages(self):
-        for chart in (self.loss, self.auc, self.reliability, self.confusion, self.errors):
-            chart.empty_text = "Train the model to see this chart"
-        for chart in (self.pr, self.recall_at_k):
-            chart.empty_text = "Retrain to calculate this curve"
-        self.experiment.empty_text = "Shuffled-label control, seed study or sweep"
+    def load(self, select_id=None):
+        from experiments import dataset_summary, list_runs, read_json
 
-    def load(self):
-        checkpoint = config.OUTPUT_DIRECTORY / "model.pt"
-        try:
-            m = json.loads((config.OUTPUT_DIRECTORY / "training_metrics.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            m = None
-        self.baseline.delete(*self.baseline.get_children())
-        self.baseline_status.configure(text="Retrain to compare on held-out paths.")
-        self.pr.set_data(None)
-        self.recall_at_k.set_data(None)
-        if not checkpoint.is_file() or not m:
-            self.status.configure(text="No trained model yet. Press 'Generate data and retrain' (about a minute).")
-            for card in self.cards.values():
-                card.set("-")
-            self.app.set_model_status("No trained model")
-            return
-        when = datetime.datetime.fromtimestamp(checkpoint.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-        self.status.configure(text=f"Model trained {when}: selected epoch {m['best_epoch']} of {m.get('epochs_run', '?')}, "
-                                   f"{m.get('test_examples', '?')} held-out test paths, seed {m['seed']}")
-        self.cards["f1"].set(f"{m['f1']:.3f}")
-        self.cards["recall"].set(f"{m['recall']:.3f}")
-        self.cards["precision"].set(f"{m['precision']:.3f}")
-        self.cards["auc"].set(f"{m.get('auc', float('nan')):.3f}")
-        self.cards["threshold"].set(f"{m.get('threshold', config.PREDICTION_THRESHOLD):.2f}")
-        self.cards["ece"].set(f"{m['calibration_error']:.3f}" if "calibration_error" in m else "-")
-        self.cards["feedback"].set(str(m.get("feedback_examples", 0)))
-        self.show_history(m["history"], m["best_epoch"] - 1)
-        self.reliability.set_data(m.get("reliability"))
-        self.confusion.set_data(m.get("confusion"))
-        average_precision = m.get("average_precision")
-        self.pr.subtitle = (f"Average precision {average_precision:.3f} · Dashed line shows PII prevalence"
-                            if average_precision is not None else "")
-        self.pr.set_data(m.get("precision_recall"), reference=m.get("test_positive_rate"))
-        self.recall_at_k.set_data(m.get("recall_at_k"))
-        if "keyword_baseline" in m:
-            self.baseline_status.configure(text="Both methods use the same held-out paths. The baseline flags whole keywords.")
-            for label, results in (("CNN", m), ("Keywords", m["keyword_baseline"])):
-                self.baseline.insert("", "end", values=(label, *(f"{results[key]:.3f}" for key in ("precision", "recall", "f1"))))
-        families = (m.get("errors") or {}).get("families", [])[:8]
-        self.errors.set_data([(f["family"].replace("{id}", "*"), f["false_alarms"] + f["missed"]) for f in families],
-                             details=[f"{f['family']}\ntrue label: {'PII' if f['label'] else 'benign'}\n"
-                                      f"false alarms {f['false_alarms']}, missed {f['missed']} of {f['examples']}" for f in families])
-        self.app.set_model_status(f"Model ready: F1 {m['f1']:.3f}, AUC {m.get('auc', float('nan')):.3f}")
-
-    def show_history(self, history, best_index=None):
-        self.loss.set_data([("training", [h["train"] for h in history]), ("validation", [h["validation"] for h in history])],
-                           marker_x=best_index)
-        self.auc.set_data([("validation AUC", [h.get("validation_auc", 0) for h in history])], marker_x=best_index)
-
-    def retrain(self, then=None, auto_tune=False):
-        try:
-            epochs = self.epochs.get()
-            if not 1 <= epochs <= 500:
-                raise ValueError
-        except (tk.TclError, ValueError):
-            messagebox.showerror(APP_TITLE, "Epochs must be a whole number from 1 to 500.")
-            return
-        parameters = {}
-        for key, (variable, label, parser, low, high) in self.parameters.items():
+        self.runs = list_runs()
+        self.run_list.delete(0, "end")
+        for index, run in enumerate(self.runs):
+            self.run_list.insert("end", f"{run['created']}   {run['name']}   [{run['id'][:8]}]")
+            if select_id == run["id"]:
+                self.run_list.selection_set(index)
+                self.run_list.see(index)
+                self.show_run(run)
+        path = config.DATA_DIRECTORY / "dataset.json"
+        if path.exists():
             try:
-                value = parser(variable.get())
-                if not math.isfinite(value) or not low <= value <= high:
-                    raise ValueError
-            except (ValueError, OverflowError):
-                messagebox.showerror(APP_TITLE, f"{label} must be between {low:g} and {high:g}.")
-                return
-            parameters[key] = value
-        if (config.OUTPUT_DIRECTORY / "model.pt").is_file() and not messagebox.askyesno(
-                APP_TITLE, "Retraining replaces the saved model. Continue?"):
+                info = dataset_summary(read_json(path))
+                settings = info["configuration"]
+                details = (f"seed {settings['DATASET_SEED']}, {settings['EXAMPLES_PER_FAMILY']} per family, "
+                           f"split {settings['TRAIN_SPLIT']:g} / {settings['VALIDATION_SPLIT']:g} / {settings['TEST_SPLIT']:g}"
+                           if settings else "legacy manifest with no recorded generation settings")
+                counts = ", ".join(f"{split} {size}" for split, size in info["counts"].items())
+                total = sum(info["counts"].values())
+                self.dataset.configure(text=f"Active dataset {info['id'][:12]} · {total} paths · "
+                                            f"{info['families']} families · {counts} · {details}")
+            except (OSError, ValueError, KeyError) as error:
+                self.dataset.configure(text=f"Dataset could not be read: {error}")
+        else:
+            self.dataset.configure(text="No dataset yet. Generate Dataset creates it without fitting a model.")
+        output = config.OUTPUT_DIRECTORY
+        active = "No active checkpoint. Select a saved experiment and activate it before scanning."
+        if (output / "model.pt").is_file():
+            active = "Active checkpoint: existing model.pt"
+            try:
+                metrics = read_json(output / "training_metrics.json")
+                if metrics.get("experiment_id"):
+                    active = f"Active checkpoint: {metrics['experiment_name']} [{metrics['experiment_id'][:8]}]"
+            except (OSError, ValueError, KeyError):
+                pass
+        self.status.configure(text=active)
+        self.app.set_model_status(active)
+
+    def reset_parameters(self):
+        from experiment_settings import defaults
+
+        for key, value in defaults().items():
+            self.parameters[key].set(value)
+
+    def input_values(self, dataset=False):
+        from experiment_settings import DATASET_FIELDS, validate
+
+        keys = DATASET_FIELDS if dataset else self.parameters.keys() - DATASET_FIELDS
+        try:
+            return validate({key: self.parameters[key].get() for key in keys}, dataset=dataset)
+        except (ValueError, tk.TclError) as error:
+            messagebox.showerror(APP_TITLE, str(error))
+            return None
+
+    def notes_values(self):
+        return {key: box.get("1.0", "end-1c") for key, box in self.notes.items()}
+
+    def generate_dataset(self):
+        from generate_data import generate
+
+        values = self.input_values(dataset=True)
+        if values is None:
+            return
+        if (config.DATA_DIRECTORY / "dataset.json").exists() and not messagebox.askyesno(
+                APP_TITLE, "Replace the active dataset? Saved experiments retain their archived datasets."):
+            return
+        self.app.worker.start("Generating dataset", lambda cancel: generate(values, cancel, include_demo=False),
+                              lambda _result: self.load())
+
+    def train_model(self):
+        from train import train
+
+        values = self.input_values()
+        if values is None:
+            return
+        if not (config.DATA_DIRECTORY / "dataset.json").is_file():
+            messagebox.showinfo(APP_TITLE, "Generate Dataset first. Training uses the active dataset as shown above.")
             return
         if self.app.worker.busy:
-            messagebox.showinfo(APP_TITLE, "Another task is still running. Wait for it or press Cancel.")
+            messagebox.showinfo(APP_TITLE, "Another task is still running.")
             return
         self.live = []
+        self.displayed = None
+        self.metric_summary.set("")
+        self.reliability.set_data(None)
+        self.confusion.set_data(None)
+        self.pr.set_data(None)
+        self.recall_at_k.set_data(None)
+        self.progress.configure(maximum=values["EPOCHS"], value=0)
         self.views.select(self.training_view)
-        self.progress.configure(maximum=epochs, value=0)
+        name, notes = self.name.get(), self.notes_values()
 
         def job(cancel):
-            from generate_data import generate
-            from train import train
-            generate()
-            return train(epochs, on_epoch=lambda e, n, record, improved: self.app.worker.post(self.on_epoch, e, n, record),
-                         cancel=cancel, parameters=parameters, auto_tune=auto_tune,
-                         on_trial=lambda i, n: self.app.worker.post(self.status.configure,
-                                                                    dict(text=f"Auto-tuning trial {i} of {n}")))
+            return train(parameters=values, name=name, notes=notes, cancel=cancel,
+                         on_epoch=lambda e, n, record, _improved: self.app.worker.post(self.on_epoch, e, n, record))
 
-        def finished(result):
-            self.load()
-            if result is None:
-                return
-            self.progress.configure(value=epochs)
-            self.views.select(self.evaluation_view)
-            if auto_tune:
-                for key, (variable, *_) in self.parameters.items():
-                    variable.set(str(result["parameters"][key]))
-            self.app.log("Training finished.\n")
-            if then:
-                then()
-        self.app.worker.start("Training", job, finished)
+        self.app.worker.start("Training from scratch", job, lambda run: self.load(run["id"] if run else None))
 
     def on_epoch(self, epoch, epochs, record):
         self.live.append(record)
         self.progress.configure(value=epoch)
-        self.status.configure(text=f"Training: epoch {epoch} of {epochs} (stops early when validation stops improving)")
+        self.diagnostic.configure(text=f"Fresh training, epoch {epoch} of {epochs}")
         self.show_history(self.live)
 
-    def control(self):
-        def job(cancel):
-            from train import control
-            return control()
+    def selected(self, minimum=1, single=False):
+        selected = [self.runs[index] for index in self.run_list.curselection()]
+        if len(selected) < minimum or (single and len(selected) != 1):
+            messagebox.showinfo(APP_TITLE, "Select one saved run." if single else f"Select at least {minimum} saved run(s) in History.")
+            self.views.select(self.history_view)
+            return []
+        return selected
 
-        def done(result):
-            real, shuffled = result
-            self.experiment.subtitle = "test ROC AUC: real labels vs shuffled labels (0.5 = chance)"
-            self.experiment.set_data([("real labels", real["auc"]), ("shuffled labels", shuffled["auc"])],
-                                     details=[f"real labels: AUC {real['auc']:.3f}, F1 {real['f1']:.3f}",
-                                              f"shuffled labels: AUC {shuffled['auc']:.3f}, F1 {shuffled['f1']:.3f}"])
-        self.app.worker.start("Shuffled-label control", job, done)
+    def history_selected(self, _event=None):
+        indices = self.run_list.curselection()
+        if len(indices) == 1:
+            self.show_run(self.runs[indices[0]])
 
-    def seed_study(self):
-        try:
-            count = max(2, int(self.seeds.get()))
-        except (tk.TclError, ValueError):
-            count = 5
+    def show_run(self, run):
+        from experiment_comparison import evaluation_groups
+        from experiments import diagnostics
 
-        def job(cancel):
-            from train import seed_study
-            return seed_study(count)
+        self.displayed = run
+        result = run["validation"]
+        self.cohorts.configure(values=list(evaluation_groups(run)))
+        self.cohort.set("Synthetic validation")
+        self.show_history(result["history"], result["best_epoch"] - 1)
+        self.diagnostic.configure(text="\n".join(diagnostics(run)))
+        self.show_metrics()
 
-        def done(runs):
-            self.experiment.subtitle = "test F1 per training seed (same data)"
-            self.experiment.set_data([(f"seed {r['seed']}", r["f1"]) for r in runs],
-                                     details=[f"seed {r['seed']}: F1 {r['f1']:.3f}, AUC {r['auc']:.3f}" for r in runs])
-        self.app.worker.start("Seed study", job, done)
+    def show_history(self, history, selected=None):
+        self.loss.set_data([("training", [h["train"] for h in history]), ("validation", [h["validation"] for h in history])],
+                           marker_x=selected)
+        self.auc.set_data([("validation AUC", [h["validation_auc"] for h in history])], marker_x=selected)
 
-    def sweep(self):
-        if not messagebox.askyesno(APP_TITLE, "The sweep trains one model per combination in SWEEP_GRID "
-                                              "(18 by default) and takes a few minutes. Continue?"):
+    def show_metrics(self):
+        from experiment_comparison import evaluation_groups
+
+        if not self.displayed:
             return
+        run = self.displayed
+        result = evaluation_groups(run)[self.cohort.get()]
+        self.reliability.set_data(result["reliability"])
+        self.confusion.set_data(result["confusion"])
+        self.pr.set_data(result["precision_recall"], reference=result["positive_rate"])
+        self.recall_at_k.set_data(result["recall_at_k"])
+        self.baseline_status.configure(text=f"{self.cohort.get()} · CNN compared with fixed path keywords")
+        self.baseline.delete(*self.baseline.get_children())
+        for label, scores in (("CNN", result), ("Keywords", result["keyword_baseline"])):
+            self.baseline.insert("", "end", values=(label, *(f"{scores[key]:.3f}" for key in ("precision", "recall", "f1"))))
+        families = result["errors"]["families"][:8]
+        self.errors.set_data([(item["family"].replace("{id}", "*"), item["false_alarms"] + item["missed"])
+                              for item in families],
+                             details=[f"{item['family']}\nFalse alarms: {item['false_alarms']} · Missed: {item['missed']}"
+                                      for item in families])
+        self.metric_summary.set(
+            f"{run['name']} · {self.cohort.get()} · {result['examples']} paths · "
+            f"precision {result['precision']:.3f} · recall {result['recall']:.3f} · F1 {result['f1']:.3f} · "
+            f"F2 {result['f2']:.3f} · ROC AUC {result['auc']:.3f} · AP {result['average_precision']:.3f} · "
+            f"ECE {result['calibration_error']:.3f} · {run['validation']['parameter_count']} parameters")
 
-        def job(cancel):
-            from train import sweep
-            return sweep()
+    def load_parameters(self):
+        selected = self.selected(single=True)
+        if not selected:
+            return
+        run = selected[0]
+        values = dict(run["dataset"]["configuration"] or {}, **run["hyperparameters"])
+        for key, value in values.items():
+            if key in self.parameters:
+                self.parameters[key].set(value)
+        self.name.set(run["name"])
+        for key, box in self.notes.items():
+            box.delete("1.0", "end")
+            box.insert("1.0", run["notes"][key])
+        self.views.select(next(tab for tab in self.views.tabs() if self.views.tab(tab, "text") == "Notes"))
 
-        def done(runs):
-            self.experiment.subtitle = "validation ROC AUC per setting (best first; nothing is saved)"
-            label = lambda s: " ".join(f"{k.split('_')[0][:4].lower()}={v}" for k, v in s.items())
-            self.experiment.set_data([(label(r["settings"]), r["validation_auc"]) for r in runs],
-                                     details=[f"{r['settings']}\nvalidation AUC {r['validation_auc']:.3f}, loss {r['validation_loss']:.4f}"
-                                              for r in runs])
-        self.app.worker.start("Hyperparameter sweep", job, done)
+    def save_notes(self):
+        from experiments import save_notes
+
+        selected = self.selected(single=True)
+        if selected:
+            run_id = selected[0]["id"]
+            notes = self.notes_values()
+            self.app.worker.start("Saving experiment notes", lambda _cancel: save_notes(run_id, notes),
+                                  lambda _run: self.load(run_id))
+
+    def activate(self):
+        from experiments import activate
+
+        selected = self.selected(single=True)
+        if selected:
+            run_id = selected[0]["id"]
+            self.app.worker.start("Activating checkpoint", lambda _cancel: activate(run_id), lambda _run: self.load(run_id))
+
+    def evaluate_model(self):
+        self.evaluate_selected()
+
+    def evaluate_external(self):
+        path = filedialog.askopenfilename(title="Independent labeled benchmark", filetypes=[("CSV", "*.csv")])
+        if path:
+            self.evaluate_selected(path)
+
+    def evaluate_selected(self, benchmark=None):
+        from experiments import evaluate
+
+        selected = self.selected(single=True)
+        if not selected:
+            return
+        run_id = selected[0]["id"]
+
+        def done(run):
+            from experiment_comparison import evaluation_groups
+
+            self.load(run_id)
+            kind = "External benchmark" if benchmark else "Synthetic test"
+            matching = [name for name in evaluation_groups(run) if name.startswith(kind)]
+            if matching:
+                self.cohort.set(matching[-1])
+                self.show_metrics()
+            self.views.select(self.training_view)
+
+        self.app.worker.start("Evaluating saved checkpoint", lambda _cancel: evaluate(run_id, benchmark), done)
+
+    def compare(self):
+        from experiment_comparison import export_html
+
+        runs = self.selected(minimum=2)
+        if not runs:
+            return
+        destination = config.OUTPUT_DIRECTORY / "experiment_comparison.html"
+        export_html(destination, runs)
+        webbrowser.open(destination.resolve().as_uri())
+
+    def export(self, html):
+        from experiment_comparison import export_csv, export_html
+
+        runs = self.selected()
+        if runs:
+            suffix = ".html" if html else ".csv"
+            path = filedialog.asksaveasfilename(defaultextension=suffix, filetypes=[(suffix[1:].upper(), f"*{suffix}")])
+            if path:
+                try:
+                    (export_html if html else export_csv)(path, runs)
+                except OSError as error:
+                    messagebox.showerror(APP_TITLE, str(error))
 
 
 class SettingsTab(ttk.Frame):
@@ -1295,14 +1419,11 @@ class App:
     def set_model_status(self, text):
         self.statusbar.configure(text=f"{text}   |   outputs: {config.OUTPUT_DIRECTORY}")
 
-    def require_model(self, retry):
-        """Offer training instead of failing when a scan is requested without a checkpoint."""
+    def require_model(self):
         if (config.OUTPUT_DIRECTORY / "model.pt").is_file():
             return True
-        if messagebox.askyesno(APP_TITLE, "No trained model yet. Generate synthetic data and train now (about a minute)? "
-                                          "The scan starts afterwards."):
-            self.tabs.select(self.model_tab)
-            self.model_tab.retrain(then=retry)
+        self.tabs.select(self.model_tab)
+        messagebox.showinfo(APP_TITLE, "Generate a dataset, train a model, then activate the chosen checkpoint from History.")
         return False
 
     def apply_theme(self, name):

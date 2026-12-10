@@ -253,12 +253,12 @@ def model_status():
     """(trained?, one-line summary) for the menu header."""
     checkpoint = config.OUTPUT_DIRECTORY / "model.pt"
     if not checkpoint.is_file():
-        return False, ui.style("No trained model yet", "yellow") + " (choose 3, or you will be offered training before a scan)"
+        return False, ui.style("No trained model yet", "yellow") + " (activate a checkpoint from Models or use the activate command)"
     when = datetime.datetime.fromtimestamp(checkpoint.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
     detail = ""
     try:
         m = json.loads((config.OUTPUT_DIRECTORY / "training_metrics.json").read_text(encoding="utf-8"))
-        detail = f"  |  test F1 {m['f1']:.3f}  recall {m['recall']:.3f}  AUC {m.get('auc', float('nan')):.3f}"
+        detail = f"  |  {'validation' if m.get('evaluation') == 'synthetic_validation' else 'legacy test'} F1 {m['f1']:.3f}  recall {m['recall']:.3f}  AUC {m.get('auc', float('nan')):.3f}"
     except (OSError, ValueError, KeyError):
         pass
     return True, ui.style("Model ready", "green") + f" (trained {when}){detail}"
@@ -272,10 +272,11 @@ def show_model_details():
         ui.warn("No training report found. Train the model first.")
         return
     ui.table(["Item", "Value"], [
+        ["Evaluation cohort", m.get("evaluation", "legacy synthetic test")],
         ["Precision / recall / F1", f"{m['precision']:.3f} / {m['recall']:.3f} / {m['f1']:.3f}"],
         ["ROC AUC", f"{m.get('auc', float('nan')):.3f}"],
         ["Decision threshold", f"{m.get('threshold', config.PREDICTION_THRESHOLD):.2f}"],
-        ["Calibration error (test)", f"{m['calibration_error']:.3f} (temperature {m.get('temperature', 1):.2f})" if "calibration_error" in m else "n/a"],
+        ["Calibration error", f"{m['calibration_error']:.3f} (temperature {m.get('temperature', 1):.2f})" if "calibration_error" in m else "n/a"],
         ["Feedback labels used", m.get("feedback_examples", 0)],
         ["Metadata features", "on" if m.get("metadata_features") else "off"],
         ["Test examples", m.get("test_examples", "?")],
@@ -286,26 +287,16 @@ def show_model_details():
     print("\nSynthetic-data results do not prove real-world accuracy. Retrain after changing config.py model settings.")
 
 
-def train_model(ask=input):
-    from generate_data import generate
+def train_model():
     from train import train
-    checkpoint = config.OUTPUT_DIRECTORY / "model.pt"
-    if checkpoint.is_file() and ask("This replaces the saved checkpoint. Retrain? [y/N]: ").strip().lower() != "y":
-        ui.info("Cancelled: the existing model was kept.")
-        return
-    ui.heading("Generating synthetic data")
-    generate()
     train()
 
 
 def ensure_model():
-    """Offer training instead of failing when a scan is requested without a checkpoint."""
     if (config.OUTPUT_DIRECTORY / "model.pt").is_file():
         return True
-    ui.warn("No trained model found.")
-    if input("Generate synthetic data and train now? [Y/n]: ").strip().lower() in ("", "y", "yes"):
-        train_model()
-    return (config.OUTPUT_DIRECTORY / "model.pt").is_file()
+    ui.warn("No active checkpoint. Generate, train, and activate a selected experiment in Models.")
+    return False
 
 
 # ---------- settings ----------
@@ -389,6 +380,7 @@ def main():
         print("  [6] Restore from quarantine")
         print("  [7] Settings")
         print("  [8] Open the graphical interface (GUI)")
+        print("  [9] Generate synthetic dataset")
         print("  [0] Exit\n")
         try:
             selection = input("Enter selection: ").strip().lower() or str(config.DEFAULT_SCAN_MODE)
@@ -411,6 +403,11 @@ def main():
                 launch()
             elif selection == "7":
                 settings_menu()
+            elif selection == "9":
+                from generate_data import generate
+                if not (config.DATA_DIRECTORY / "dataset.json").exists() or input(
+                        "Replace the active dataset? [y/N]: ").strip().lower() == "y":
+                    generate(include_demo=False)
             elif selection in ("0", "q", "quit", "exit"):
                 return
             elif selection not in ("1", "2"):
@@ -452,14 +449,23 @@ def build_parser():
     sub.add_parser("restore", help="restore a quarantined file")
     p = sub.add_parser("gui", help="open the graphical interface")
     p.add_argument("--dark", action="store_true", help="start in the dark theme")
-    p = sub.add_parser("train", help="generate synthetic data and retrain")
+    sub.add_parser("generate", help="generate a dataset using config.py without training")
+    p = sub.add_parser("train", help="train a fresh experiment on the active dataset")
     p.add_argument("--epochs", type=int)
+    p.add_argument("--seed", type=int)
+    p.add_argument("--name", default="")
+    sub.add_parser("experiments", help="list saved experiment names and IDs")
+    p = sub.add_parser("activate", help="explicitly activate an experiment for scans")
+    p.add_argument("experiment_id")
+    p = sub.add_parser("evaluate", help="evaluate an experiment on its archived test data or independent CSV")
+    p.add_argument("experiment_id")
+    p.add_argument("--external", help="labeled external benchmark CSV")
     return parser
 
 
 def require_model():
     if not (config.OUTPUT_DIRECTORY / "model.pt").is_file():
-        raise SystemExit("No trained model. Run: python main.py train")
+        raise SystemExit("No active model. Use Models ? History ? Activate Checkpoint, or python main.py activate ID.")
 
 
 def cli(argv):
@@ -516,11 +522,25 @@ def cli(argv):
     elif args.command == "restore":
         from review import restore_interactive
         restore_interactive()
-    elif args.command == "train":
+    elif args.command == "generate":
         from generate_data import generate
+        generate(include_demo=False)
+    elif args.command == "train":
         from train import train
-        generate()
-        train(args.epochs)
+        train(args.epochs, args.seed, name=args.name)
+    elif args.command == "experiments":
+        from experiments import list_runs
+        for run in list_runs():
+            print(run["id"], run["created"], run["name"])
+    elif args.command == "activate":
+        from experiments import activate
+        print("Activated", activate(args.experiment_id)["name"])
+    elif args.command == "evaluate":
+        from experiments import evaluate
+        run = evaluate(args.experiment_id, args.external)
+        result = list(run["evaluations"].values())[-1]
+        print(f"{result['condition']['kind']} ({result['condition']['fingerprint'][:12]}): "
+              f"n={result['examples']} F1={result['f1']:.3f} F2={result['f2']:.3f} ROC AUC={result['auc']:.3f}")
     return 0
 
 
