@@ -43,5 +43,23 @@ class EvaluateTests(unittest.TestCase):
             self.assertIn("Shuffled-label control", (base / "results" / "evaluation.md").read_text(encoding="utf-8"))
 
 
+class FreshCheckoutDemoTests(unittest.TestCase):
+    def test_demo_trains_and_activates_a_model_when_none_is_active(self):
+        import demo
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            with patch.object(config, "EXAMPLES_PER_FAMILY", 2), patch.object(config, "EPOCHS", 2), \
+                    patch.object(config, "DATA_DIRECTORY", base / "data"), patch.object(config, "OUTPUT_DIRECTORY", base / "outputs"), \
+                    patch.object(config, "TEST_DIRECTORY", base / "demo"), patch.object(config, "SHOW_SCAN_PROGRESS", False), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                demo.main()
+                active = (base / "outputs" / "model.pt").read_bytes()
+                self.assertIn("Activated it", out.getvalue())
+                self.assertTrue((base / "outputs" / "full_scan_report.html").is_file())
+                demo.main()  # A second run reuses the active model and does not retrain.
+                self.assertEqual((base / "outputs" / "model.pt").read_bytes(), active)
+                self.assertEqual(out.getvalue().count("Activated it"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
