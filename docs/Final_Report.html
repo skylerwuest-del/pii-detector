@@ -1,0 +1,132 @@
+<!doctype html><html lang='en'><head><meta charset='utf-8'><title>PII Detection Agent: Final Technical Report</title><style>
+@page { size: Letter; margin: 0.65in 0.75in; }
+body { font-family: "Segoe UI", Calibri, Arial, "Liberation Sans", sans-serif; font-size: 10pt; line-height: 1.34; color: #191919; }
+h1 { font-size: 17pt; margin: 0 0 2pt; } .meta { color: #555; font-size: 9.5pt; margin: 0 0 8pt; }
+h2 { font-size: 12.3pt; margin: 12pt 0 3pt; border-bottom: 1px solid #ddd; padding-bottom: 2pt; break-after: avoid; page-break-after: avoid; }
+p { margin: 3pt 0 6pt; } ul { margin: 3pt 0 6pt 16pt; padding: 0; } li { margin-bottom: 3pt; }
+code { font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: 9pt; }
+table { border-collapse: collapse; width: 100%; margin: 6pt 0 8pt; font-size: 9.4pt; page-break-inside: avoid; }
+th, td { border-bottom: 1px solid #e2e2e2; padding: 3pt 6pt; text-align: right; } th:first-child, td:first-child { text-align: left; }
+th { border-bottom: 1.5px solid #999; } tr.hl td { font-weight: 600; background: #eef5fd; }
+figure { margin: 4pt 0 6pt; page-break-inside: avoid; } figure svg { max-height: 2.3in; } figcaption { font-size: 9pt; color: #555; margin-top: 2pt; }
+svg text { font-family: "Segoe UI", Calibri, Arial, "Liberation Sans", sans-serif; }
+</style></head><body>
+<header>
+  <h1>PII Detection Agent: Final Technical Report</h1>
+  <p class="meta">CS471 Artificial Intelligence, Final Project Capstone &middot; C1C Zachary Poupart and C1C Skyler Wuest<br>
+  Repository: github.com/skylerwuest-del/pii-detector (submitted version: tag <code>final</code>)</p>
+</header>
+
+<h2>1. Operational problem and objectives</h2>
+<p>Personally identifiable information (PII) ends up scattered across ordinary computers: surveys report that 80% of organizations
+have PII saved on employee machines against policy, and 41% of users keep copies of passports or IDs on their devices. An auditor or
+a user cleaning a machine before turn-in cannot open every file, and the files that matter are often named in ways that only hint at
+their contents.</p>
+<p><b>Objective.</b> Build an agent that, on a computer the user owns or is authorized to audit, (1) ranks every file by the
+probability that it contains PII using only its name and path, (2) verifies the highest-ranked files by reading their contents with
+deterministic rules, and (3) lets a person review and clean up the confirmed files. Our original expectations were that a neural
+network could prioritize sensitive files from metadata alone well enough to put most PII-bearing files at the top of the list, that
+content checks of the top files would validate those predictions, and that the learned model would do better than simple filename rules.</p>
+
+<h2>2. AI algorithm and implementation</h2>
+<p><b>Problem type.</b> Supervised binary classification of file paths (contains PII or not); the classifier's score is used to rank
+files. <b>Algorithm.</b> A character-level one-dimensional convolutional neural network (CNN) in PyTorch, the project's only
+machine-learning algorithm. Each relative path (for example <code>hr/employees.csv</code>) is lowercased, accent-folded, truncated to its
+last 160 characters and mapped to integer IDs. A learned embedding turns each character into a 16-number
+vector; a convolution with 20 filters slides a 3-character window along the path,
+h[f,t] = b<sub>f</sub> + &Sigma;<sub>c,j</sub> W<sub>f,c,j</sub>&middot;E<sub>c,t+j</sub>, followed by ReLU and global max pooling (each filter keeps
+its strongest match anywhere in the path), dropout (0.3) and a linear layer giving one logit z. The score is
+&sigma;(z) = 1/(1+e<sup>&minus;z</sup>); a file is flagged when the score is at least 0.6. The model has 1,929 trainable
+weights. Training minimizes class-weighted binary cross-entropy, &minus;[y log &sigma;(z) + (1&minus;y) log(1&minus;&sigma;(z))], with
+backpropagation and AdamW (learning rate 0.002, weight decay 0.02, batch size 64, up to
+35 epochs). Path augmentation (separator swaps, copy suffixes, extra folders, typos) varies the training names each epoch,
+and the epoch with the best validation ROC-AUC is kept (early stopping after 8 epochs without improvement).</p>
+<p><b>Features: chosen or learned?</b> We deliberately chose the input: names and paths only, because they can be read for every file on a
+drive without opening anything (fast and private). The features that matter inside that input are learned: the convolution filters
+discover which character fragments (for example &ldquo;pay&rdquo;, &ldquo;ssn&rdquo;, &ldquo;emp&rdquo;) indicate PII. Hyperparameters were chosen
+by repeated manual experiments on validation data (each setting was edited and retrained many times): a kernel of 3 overfit less than
+larger kernels, learning rate 0.002 was stable where 0.005 thrashed, and a threshold of 0.6 balanced missed PII against false alarms.</p>
+<p><b>Agent implementation.</b> Stage 1 enumerates files without following links and ranks them with the CNN (scores are cached so rescans
+are fast). Stage 2 opens only the top K readable files (text, Office, PDF, email, archives, OCR of images) through a race-safe open and
+counts PII indicators with regular expressions and checksums (Luhn, ABA, IBAN mod-97); matched values are never displayed. Stage 3 is a
+review workflow: open, keep, mark not-PII, quarantine (reversible) or Recycle Bin; decisions are saved as training labels. A full-computer
+scan requires typing SCAN, and reading contents requires typing INSPECT. The agent runs from a menu, a command line or a GUI.</p>
+
+<h2>3. Experimental design and baseline</h2>
+<p><b>Data.</b> Real labeled PII cannot be used, so the data is synthetic and seeded: 353 path templates with
+12 variations each (4,236 paths, half with PII). Each file's label is decided by its generated <i>contents</i>, and
+names are then chosen with realistic overlap, including decoys (benign files with sensitive-sounding names and PII files with generic
+names), so a keyword does not settle the label. Whole templates are split 70/15/15 into training, validation and test, so the
+660 test paths (336 with PII) use name patterns never seen in training.</p>
+<p><b>Metrics.</b> Precision (flagged files that really contain PII), recall (PII files found), F1 (their harmonic mean) and ROC-AUC
+(probability that a random PII file scores above a random clean file; 0.5 is chance), all on the held-out test set.
+<b>Variability:</b> the CNN is retrained with 5 seeds and reported as mean &plusmn; standard deviation.</p>
+<p><b>Controls and baselines</b>, all on the same test files: (a) a <i>shuffled-label control</i>, the same CNN trained on scrambled labels,
+which shows whether it learns anything real; (b) <i>flag every file</i>; (c) the <i>best single word</i>, chosen on the training data only;
+(d) <i>file type only</i> (spreadsheet-like extensions); and (e) a <i>keyword list</i> of 72 sensitive words taken from the data
+generator's own vocabulary, deliberately the strongest simple rule we could write. A robustness test repeats the comparison after adding
+typos, changed separators, copy suffixes and extra folders to the test names. Everything is reproduced by <code>python evaluate.py</code>.</p>
+
+<h2>4. Quantitative results and analysis</h2>
+<table>
+<tr><th>Method (660 held-out test paths)</th><th>Precision</th><th>Recall</th><th>F1</th><th>ROC-AUC</th></tr>
+<tr class="hl"><td>CNN, final model (5 seeds, mean &plusmn; std)</td><td>0.867 ± 0.033</td><td>0.815 ± 0.063</td><td>0.838 ± 0.027</td><td>0.935 ± 0.010</td></tr>
+<tr><td>Shuffled-label control (5 seeds)</td><td>0.114 ± 0.229</td><td>0.005 ± 0.010</td><td>0.009 ± 0.018</td><td>0.524 ± 0.054</td></tr>
+<tr><td>Flag every file</td><td>0.509</td><td>1.000</td><td>0.675</td><td>0.5</td></tr>
+<tr><td>Best single word (&ldquo;csv&rdquo;)</td><td>0.733</td><td>0.393</td><td>0.512</td><td></td></tr>
+<tr><td>File type only</td><td>0.682</td><td>0.536</td><td>0.600</td><td></td></tr>
+<tr><td>Keyword list (generator vocabulary)</td><td>0.871</td><td>0.964</td><td>0.915</td><td></td></tr>
+</table>
+<figure><svg viewBox="0 0 700 184" width="100%" role="img" aria-label="F1 by method"><line x1="250" y1="6" x2="250" y2="158" stroke="#e4e4e4"/><text x="250" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">0</text><line x1="345.0" y1="6" x2="345.0" y2="158" stroke="#e4e4e4"/><text x="345.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">0.25</text><line x1="440.0" y1="6" x2="440.0" y2="158" stroke="#e4e4e4"/><text x="440.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">0.5</text><line x1="535.0" y1="6" x2="535.0" y2="158" stroke="#e4e4e4"/><text x="535.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">0.75</text><line x1="630.0" y1="6" x2="630.0" y2="158" stroke="#e4e4e4"/><text x="630.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">1</text><text x="242" y="27" font-size="12" fill="#191919" text-anchor="end">Keyword list (generator words)</text><rect x="250" y="15" width="347.79661016949154" height="14" fill="#b9b3a8" rx="2"/><text x="603.7966101694915" y="29" font-size="12" fill="#191919">0.92</text><text x="242" y="51" font-size="12" fill="#191919" text-anchor="end">CNN, final model (5 seeds)</text><rect x="250" y="39" width="318.4092064116616" height="14" fill="#257de0" rx="2"/><line x1="557.990812470319" y1="49" x2="578.8276003530042" y2="49" stroke="#191919" stroke-width="1.5"/><line x1="557.990812470319" y1="44" x2="557.990812470319" y2="54" stroke="#191919" stroke-width="1.5"/><line x1="578.8276003530042" y1="44" x2="578.8276003530042" y2="54" stroke="#191919" stroke-width="1.5"/><text x="584.8276003530042" y="53" font-size="12" fill="#191919">0.84</text><text x="242" y="75" font-size="12" fill="#191919" text-anchor="end">Flag every file</text><rect x="250" y="63" width="256.3855421686747" height="14" fill="#b9b3a8" rx="2"/><text x="512.3855421686746" y="77" font-size="12" fill="#191919">0.67</text><text x="242" y="99" font-size="12" fill="#191919" text-anchor="end">File type only</text><rect x="250" y="87" width="228.0" height="14" fill="#b9b3a8" rx="2"/><text x="484.0" y="101" font-size="12" fill="#191919">0.60</text><text x="242" y="123" font-size="12" fill="#191919" text-anchor="end">Best single word (&quot;csv&quot;)</text><rect x="250" y="111" width="194.41860465116275" height="14" fill="#b9b3a8" rx="2"/><text x="450.41860465116275" y="125" font-size="12" fill="#191919">0.51</text><text x="242" y="147" font-size="12" fill="#191919" text-anchor="end">Shuffled-label control</text><rect x="250" y="135" width="3.4742857142857138" height="14" fill="#b9b3a8" rx="2"/><text x="259.4742857142857" y="149" font-size="12" fill="#191919">0.01</text></svg><figcaption>Figure 1. F1 on the held-out test set. Blue: the CNN (5-seed mean, whisker &plusmn;1 std). The CNN beats every
+simple baseline except a keyword list built from the generator's own words.</figcaption></figure>
+<p>Across seeds, F1 ranged from 0.784 to 0.857 and ROC-AUC from 0.925 to 0.952. The default seed (100) reaches
+precision 0.885, recall 0.827, F1 0.855 and ROC-AUC 0.952: 278 PII files caught,
+58 missed, 36 false alarms and 288 clean files correctly skipped. The best tuned run shown in our presentation
+(F1 0.838, ROC-AUC 0.967) has a typical F1 and an AUC above this seed range.</p>
+<p><b>Interpretation.</b> The CNN learns real signal: trained on shuffled labels the same network stays at chance (ROC-AUC
+0.52) and flags almost nothing, while the real model ranks a PII file above a clean one about
+93% of the time. No single feature decides: the best one-word rule reaches F1 0.51 and file
+type alone 0.60, against 0.84 for the CNN. Recall varies most between seeds (&plusmn;0.06),
+so single runs should not be over-interpreted. Training the final model takes about 7 s on a 4-core CPU; the CNN scores about 50,483 file names per second, a 20,000-file folder is ranked in 2.6 s including the disk walk, and checking one file's contents takes 1.5 ms.</p>
+<table>
+<tr><th>Same test files with messier names (seed 100)</th><th>CNN F1</th><th>Keyword-list F1</th></tr><tr><td>Clean names</td><td>0.855</td><td>0.915</td></tr><tr><td>One random typo per name</td><td>0.851</td><td>0.860</td></tr><tr><td>Two random typos per name</td><td>0.824</td><td>0.819</td></tr><tr><td>Changed separators, copy suffixes, extra folders</td><td>0.849</td><td>0.890</td></tr>
+</table>
+<p><b>Failure cases.</b> (1) The keyword list beats the CNN on clean synthetic names (F1 0.915 vs 0.838),
+because those names were generated from exactly those words; with two typos per name the two converge (about 0.82 each). (2) Decoy
+files defeat any name-only model: a PII file named like <code>stuff/records/*.pdf</code> or written in another language is often missed,
+and benign <code>reports/weather_*.csv</code> files are flagged. (3) The model overfits the limited data (Figure 2): validation loss levels
+off while training loss keeps falling, which is why the best validation epoch is kept.</p>
+<figure><svg viewBox="0 0 700 190" width="100%" role="img" aria-label="Training and validation loss"><line x1="46" y1="156.0" x2="610" y2="156.0" stroke="#e4e4e4"/><text x="40" y="160.0" font-size="11" fill="#5a5a5a" text-anchor="end">0.0</text><line x1="46" y1="116.29527240280771" x2="610" y2="116.29527240280771" stroke="#e4e4e4"/><text x="40" y="120.29527240280771" font-size="11" fill="#5a5a5a" text-anchor="end">0.2</text><line x1="46" y1="76.59054480561545" x2="610" y2="76.59054480561545" stroke="#e4e4e4"/><text x="40" y="80.59054480561545" font-size="11" fill="#5a5a5a" text-anchor="end">0.4</text><line x1="46" y1="36.88581720842319" x2="610" y2="36.88581720842319" stroke="#e4e4e4"/><text x="40" y="40.88581720842319" font-size="11" fill="#5a5a5a" text-anchor="end">0.6</text><text x="46.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">1</text><text x="116.5" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">5</text><text x="187.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">9</text><text x="257.5" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">13</text><text x="328.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">17</text><text x="398.5" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">21</text><text x="469.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">25</text><text x="539.5" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">29</text><text x="610.0" y="174" font-size="11" fill="#5a5a5a" text-anchor="middle">33</text><text x="328.0" y="188" font-size="11" fill="#5a5a5a" text-anchor="middle">epoch</text><line x1="469.0" y1="12" x2="469.0" y2="156" stroke="#5a5a5a" stroke-dasharray="4 3"/><text x="465.0" y="22" font-size="11" fill="#5a5a5a" text-anchor="end">kept: epoch 25</text><polyline points="46.0,18.9 63.6,29.7 81.2,36.4 98.9,42.4 116.5,50.3 134.1,53.9 151.8,60.5 169.4,69.0 187.0,74.9 204.6,80.2 222.2,88.0 239.9,93.5 257.5,99.8 275.1,107.0 292.8,109.8 310.4,113.4 328.0,115.6 345.6,119.2 363.2,120.0 380.9,122.8 398.5,123.0 416.1,124.1 433.8,125.3 451.4,127.9 469.0,126.9 486.6,129.0 504.2,128.7 521.9,129.2 539.5,130.2 557.1,131.0 574.8,129.7 592.4,130.5 610.0,131.5" fill="none" stroke="#257de0" stroke-width="2"/><circle cx="610.0" cy="131.4859224864946" r="4" fill="#257de0" stroke="#fff" stroke-width="2"/><text x="618.0" y="135.4859224864946" font-size="12" fill="#191919">training</text><polyline points="46.0,23.5 63.6,29.3 81.2,31.0 98.9,37.2 116.5,43.2 134.1,45.3 151.8,49.1 169.4,53.1 187.0,59.0 204.6,59.7 222.2,66.1 239.9,67.3 257.5,67.9 275.1,69.1 292.8,71.3 310.4,72.6 328.0,75.0 345.6,77.3 363.2,76.7 380.9,76.9 398.5,75.2 416.1,76.9 433.8,78.0 451.4,81.0 469.0,80.2 486.6,77.9 504.2,77.3 521.9,76.5 539.5,76.6 557.1,76.3 574.8,76.3 592.4,76.6 610.0,76.0" fill="none" stroke="#f47230" stroke-width="2"/><circle cx="610.0" cy="76.02788775699689" r="4" fill="#f47230" stroke="#fff" stroke-width="2"/><text x="618.0" y="80.02788775699689" font-size="12" fill="#191919">validation</text></svg><figcaption>Figure 2. Training and validation loss of the final model (seed 100). Validation loss flattens after
+roughly 15 epochs while training loss keeps falling (overfitting); early stopping kept epoch 25.</figcaption></figure>
+<p><b>Did the results support our expectations?</b> Partly. As expected, metadata alone prioritizes PII well (ROC-AUC
+0.93 on unseen name patterns, far above chance and above any single feature), the ranking is fast enough for a whole drive,
+and content verification confirms the top files (in the synthetic demonstration, 5 of the 10 top-ranked files were confirmed to contain
+PII, and the rules reject the rest). Contrary to our expectation, the CNN did <i>not</i> beat a well-chosen keyword list on this data;
+our synthetic names are too word-driven to show the CNN's advantage, which would have to be demonstrated on real, independently named files.</p>
+
+<h2>5. Limitations and tactical implications</h2>
+<ul>
+<li><b>Synthetic data only.</b> All results come from generated paths; real-world accuracy is unmeasured, and the keyword comparison
+shows the data does not yet separate the CNN from simple rules.</li>
+<li><b>Overfitting from limited data.</b> 353 templates are few; more, and more varied, training families are the main improvement.</li>
+<li><b>Disguised names evade a name-only model.</b> A PII file renamed <code>item.txt</code> ranks low, and only the top files are read.
+&ldquo;No indicators&rdquo; is not proof a file is clean.</li>
+<li><b>Forensics.</b> Scanning can update file access times; forensic work should scan a copy of the drive.</li>
+</ul>
+<p><b>Tactical implications.</b> For a data-spill response or a pre-turn-in check of a government laptop, the agent turns an impossible
+manual search into minutes: it ranks tens of thousands of files in seconds, opens nothing without approval, never displays the PII it
+counts, and cleans up reversibly. Its failures shape how it should be used: missed PII stays on the machine (58 of
+336 test files for the default model), so the tool should be used to <i>prioritize</i> human review, not to certify a
+machine clean; false alarms only cost review time because nothing is deleted automatically. Before operational use it must be validated
+on real, consented data, and its review decisions should be fed back as training labels so it learns an organization's own naming.</p>
+
+<h2>Contributions and reproducibility</h2>
+<p><b>Skyler Wuest:</b> the checkpoint baseline (CNN, training, synthetic data, scan modes, verification, launcher, demo, original tests);
+after the checkpoint, the realistic demo, credential detection, experiment history and comparisons, explicit held-out evaluation and the
+hyperparameter experiments behind the final model. <b>Zachary Poupart:</b> after the checkpoint, the training-method, verification,
+scanning, cleanup and interface improvements, the GUI, CI and tests, the reproducible evaluation (baselines, controls, seed study) and
+documentation. Both used AI coding assistants (OpenAI Codex and Claude Code), as recorded in the repository.
+<b>Reproduce:</b> install the dependencies in <code>requirements.txt</code>, then run <code>python demo.py</code> (trains and activates the
+final model on a fresh checkout and runs the demonstration), <code>python evaluate.py</code> (every number in this report) and
+<code>python -m unittest discover -s tests</code> (89 tests). The README gives Windows one-click steps (<code>run.bat</code>).</p>
+</body></html>
