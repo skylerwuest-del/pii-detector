@@ -50,3 +50,5 @@ jobs:
           python main.py scan synthetic_demo --top 3
           python main.py results --high
           python main.py report --no-open
+      - name: Evaluation script (one seed, quick)
+        run: python evaluate.py --seeds 1 --no-speed
