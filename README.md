@@ -12,7 +12,7 @@ The six checkpoint requirements are answered in order below. Everything else in 
 |---|---|---|
 | 1 | Implement the core algorithm | [1. Core algorithm](#1-core-algorithm) |
 | 2 | Demonstrate basic functionality | [2. Demonstration](#2-demonstration) |
-| 3 | Verify correctness (at least two checks) | [3. Correctness checks](#3-correctness-checks) |
+| 3 | Verify correctness (at least two checks) | [3. Correctness checks and results](#3-correctness-checks-and-results) |
 | 4 | Document how to run the project | [4. How to run](#4-how-to-run) |
 | 5 | Document team progress and the checkpoint tag | [5. Team progress](#5-team-progress) |
 | 6 | Brief progress summary (150 to 250 words) | [6. Progress summary](#6-progress-summary), also in [`PROGRESS_SUMMARY.md`](PROGRESS_SUMMARY.md) |
@@ -40,9 +40,9 @@ What the demo shows, in order:
 
 Everything uses generated, fictional data. The program never deletes files on its own.
 
-### 3. Historical checkpoint correctness checks
+### 3. Correctness checks and results
 
-The repository has 76 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
+The repository has 86 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
 
 | # | Check (test) | What it verifies | Expected behavior | Observed result |
 |---|---|---|---|---|
@@ -58,6 +58,44 @@ The repository has 76 automated `unittest` tests (`tests/`), run on Windows and 
 | 10 | `test_hardening.HardeningTests.test_file_replaced_between_check_and_open_is_refused` | Race-safe reading | If a file is swapped for a different file between the safety check and opening, it is refused | Pass |
 
 Held-out results above are on synthetic data. They show the algorithm works as designed, not real-world accuracy.
+
+
+#### Final model: results, baselines and speed
+
+The final model is the configuration presented in class, now the defaults in `config.py`: kernel size 3, 20 filters, dropout 0.3, learning rate 0.002, batch size 64, 35 epochs (early stopping kept epoch 25), weight decay 0.02, training seed 100, a fixed decision threshold of 0.6, on 353 path families (2,952 training, 624 validation and 660 held-out test paths, dataset seed 471). Running `python demo.py` or "Generate data and retrain" reproduces these numbers exactly.
+
+| Held-out test (660 paths, 336 with PII) | Precision | Recall | F1 | ROC AUC |
+|---|---|---|---|---|
+| **CNN (final model)** | **0.885** | **0.827** | **0.855** | **0.952** |
+| Shuffled-label control (same CNN, scrambled training labels) | 0.000 | 0.000 | 0.000 | 0.571 |
+| Flag every file | 0.509 | 1.000 | 0.675 | 0.5 |
+| Best single word, chosen on training data (`csv`) | 0.733 | 0.393 | 0.512 | |
+| File extension only (`.csv`, `.tsv`, `.xlsx`) | 0.682 | 0.536 | 0.600 | |
+| Hand-made list of 72 sensitive words (taken from the data generator's own vocabulary) | 0.871 | 0.964 | 0.915 | |
+
+Confusion matrix: 278 PII files caught, 58 missed, 36 false alarms, 288 benign files correctly skipped.
+
+| Same test files with messier names | CNN F1 | Keyword-list F1 |
+|---|---|---|
+| Clean names | 0.855 | 0.915 |
+| One random typo per name | 0.851 | 0.862 |
+| Two random typos per name | 0.847 | 0.819 |
+| Changed separators, copy suffixes, extra parent folders | 0.849 | 0.890 |
+
+**What this shows.** The CNN learns real signal: it is far above the shuffled-label control (which stays near chance) and above any single feature, so no one word or extension decides. A keyword list built from the generator's own word pools does better on clean synthetic names, because those names were generated from exactly those words. The CNN learned its vocabulary without anyone writing a list and degrades less when names are misspelled, but this synthetic data cannot show it beating a well-chosen keyword list. That needs real, independently named files. Scores rank files; reading the top files' contents (stage 2) is what confirms PII.
+
+**Speed** (4-core 2.3 GHz cloud CPU, 2 PyTorch threads; a typical laptop is similar):
+
+| Task | Time |
+|---|---|
+| Generate the synthetic dataset | 1.5 s |
+| Train the final model (33 epochs, 2,952 paths) | 8 s |
+| CNN scoring alone | about 55,000 file names per second |
+| Rank a 20,000-file folder, including walking the disk | 2.3 s (about 8,800 files/s) |
+| Rescan the same folder (unchanged files reuse saved scores) | 1.7 s |
+| Verify one 4 KB text file's contents | 1.2 ms |
+| Verify a 256 KB file (the read limit) | 67 ms |
+| OCR one small image | 0.1 s |
 
 ### 4. How to run
 
@@ -82,14 +120,14 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 
 **Checkpoint version:** the submitted version is the commit tagged **`checkpoint`** ([browse it](https://github.com/skylerwuest-del/pii-detector/tree/checkpoint)). To get exactly that version, run `git clone https://github.com/skylerwuest-del/pii-detector.git` and then `git checkout checkpoint`.
 
-**Since the checkpoint:** a graphical interface (`gui.py`, `gui_charts.py`) with charts was added after the `checkpoint` tag, by Zachary with Claude Code. It is not part of the submitted checkpoint version; see [Graphical interface](#graphical-interface-gui).
+**Since the checkpoint:** everything below the `checkpoint` tag was added afterwards by both teammates (see Contributions), including the graphical interface, credential detection, saved experiment history, and the final model and results in section 3. It is not part of the submitted checkpoint version.
 
 #### Contributions
 
 | Teammate | Contribution |
 |---|---|
-| **Skyler** (GitHub `skylerwuest-del`, commits by "Skyler W") | Everything in the repository through commit `4bc89d3`: the CNN, training, synthetic data, navigator, both scan modes, verification, reports, `run.bat`, demo and original tests. Built with the help of OpenAI Codex. |
-| **Zachary** (GitHub `ZacharyPoupart`) | All work after commit `4bc89d3` (pull request #1): the training, verification, scanning, cleanup, interface, testing/CI and documentation improvements listed under Completed work below. Built with the help of Claude Code (Anthropic), which made the commits shown as authored by "Claude"; Zachary directed the work, reviewed it and merged it. |
+| **Skyler** (GitHub `skylerwuest-del`, commits by "Skyler W") | **Checkpoint baseline** (through commit `4bc89d3`): the CNN, training, synthetic data, navigator, both scan modes, verification, reports, `run.bat`, demo and original tests. **After the checkpoint:** model evaluation and folder-shortcut fixes in the GUI (pull request #6); a realistic fictional-laptop synthetic demo; password, username and API-key detection including `.env` files; manual CNN training with saved experiment history, side-by-side run comparisons (CSV/HTML export) and explicit held-out evaluation; the condensed Model tab; and the hyperparameter experiments behind the final model presented in class. Built with the help of OpenAI Codex. |
+| **Zachary** (GitHub `ZacharyPoupart`) | **After the checkpoint** (pull requests #1 to #5 and the final-results update): the training, verification, scanning, cleanup, interface, testing/CI and documentation improvements listed under Completed work below; the graphical interface with charts; the checkpoint README sections; and the final model's reproducible results, baselines and speed measurements in section 3. Built with the help of Claude Code (Anthropic), which made the commits shown as authored by "Claude"; Zachary directed the work, reviewed it and merged it. |
 
 **AI assistance:** both teammates used AI coding assistants, as stated above. Check the course policy for any further disclosure it requires.
 
@@ -99,12 +137,13 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 
 **Improvements after the checkpoint (Zachary):**
 
-- *Training:* class-weighted loss, AdamW, gradient clipping, learning-rate reduction, early stopping, path augmentation, checkpoint selection by validation AUC, a threshold tuned on validation, calibration, error analysis, a shuffled-label control, a repeated-seed study and a hyperparameter sweep. The dataset grew from 40 to 232 path families (realistic, dated, nested and multilingual names), which makes the held-out test harder and more trustworthy; on it the CNN reaches F1 0.826 and AUC 0.945.
+- *Training:* class-weighted loss, AdamW, gradient clipping, learning-rate reduction, early stopping, path augmentation, checkpoint selection by validation AUC, a threshold tuned on validation, calibration, error analysis, a shuffled-label control, a repeated-seed study and a hyperparameter sweep (later replaced by saved, side-by-side experiment runs). The dataset grew from 40 to 232 path families (realistic, dated, nested and multilingual names), which makes the held-out test harder and more trustworthy; on it the CNN reaches F1 0.826 and AUC 0.945.
 - *Verification:* Office (new and legacy), Outlook, email, PDF, zip, contacts, calendars, images and scanned PDFs (OCR). New checks: passport, driver's license, bank/routing (checksum), IBAN, cards (Luhn), dates of birth, addresses, schedules, international phones. Encoding detection and race-safe file opening.
 - *Scanning:* saved scores so rescans and interrupted scans are fast, new/changed tracking, filters, folder ranking, HTML report.
 - *Cleanup:* a review screen to open, keep, dismiss, quarantine (restorable) or send files to the Recycle Bin, with decisions reused as training labels.
 - *Interface:* redesigned terminal UI, settings menu, command-line commands with exit codes, more `run.bat` options.
-- *Quality:* 48 more tests (62 total), CI on Windows and Linux, README updates.
+- *Quality:* 48 more tests (62 at the checkpoint), CI on Windows and Linux, README updates.
+- *After the checkpoint:* the graphical interface with charts (Zachary); credential detection, experiment history and comparisons, explicit held-out evaluation and the realistic demo laptop (Skyler); the final model configuration, baselines and speed measurements (both). 86 tests now.
 
 #### Remaining tasks
 
@@ -112,6 +151,8 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 - Measure accuracy on real (consented, non-sensitive) folders; all reported numbers are synthetic.
 - Collect review feedback and retrain, so the model reflects real file names.
 - Improve calibration (scores are still over-confident: expected calibration error 0.12).
+- Show the CNN beating a keyword list on real, independently named files; on synthetic names a keyword list built from the generator's vocabulary scores higher (section 3).
+- Reduce overfitting from limited data: validation loss flattens while training loss keeps falling, so more and more varied training families are needed.
 - A full parser for legacy `.doc/.xls/.msg` (the current reader recovers text runs only), non-English schedule words, and race protection during directory traversal (file opening is already protected).
 
 #### Challenges encountered
@@ -370,11 +411,11 @@ Passing a folder to `scan` is the authorization for that folder (like selecting 
 
 Lesson 36 delivers the real trainable CPU CNN, reproducible content-ground-truth data, family-disjoint evaluation, model persistence, shared two-mode inference, root-locked navigation, drive discovery, incremental ranked reports, explicit broad-scan approvals, limited deterministic verification, tests and synthetic demo.
 
-Lesson 41 extensions now implemented (confirm against your course rubric): a larger dataset with realistic and multilingual families, repeated-seed experiments, a shuffled-label control, error analysis, calibration evaluation, a validation-only hyperparameter sweep of the same CNN, resumable scans with change tracking, additional parsers (Office, PDF, zip, email, contacts, calendars), address and identifier verification, and learning from your own review decisions. Also implemented since: race-safe file opening, schedule verification, legacy Office/Outlook files, and OCR for images and scanned PDFs. Remaining ideas: a full OLE parser, non-English schedule words, and directory-level race protection during traversal (files are protected at open time). This checkpoint prioritizes likely PII; it does not certify file safety.
+Lesson 41 extensions now implemented (confirm against your course rubric): a larger dataset with realistic and multilingual families, repeated-seed experiments, a shuffled-label control, error analysis, calibration evaluation, saved and compared hyperparameter experiments of the same CNN, baseline comparisons, resumable scans with change tracking, additional parsers (Office, PDF, zip, email, contacts, calendars), address and identifier verification, and learning from your own review decisions. Also implemented since: race-safe file opening, schedule verification, legacy Office/Outlook files, and OCR for images and scanned PDFs. Remaining ideas: a full OLE parser, non-English schedule words, and directory-level race protection during traversal (files are protected at open time). This checkpoint prioritizes likely PII; it does not certify file safety.
 
 ## Verification in the development environment
 
-The original synthetic demo was run on Windows, Python 3.14 and PyTorch 2.15.0+cpu. The later changes were developed on Linux (Python 3.13, PyTorch 2.15.0 from PyPI, pypdf 7.1.1): all 62 `unittest` tests pass with four Windows-only tests skipped (junction boundary, fixed-drive discovery, Recycle Bin and the open-handle path check), OCR was tested with Tesseract 5.3, and the suite also passes with no optional packages installed, the menu, navigator, review, settings and command line were driven with scripted input and in a real terminal, and the HTML report was rendered in a browser at desktop and phone widths. **They have not been run on Windows here**: the CI workflow runs the whole suite, including the Windows-only tests, on Windows for every push, and `run.bat`, `tree.com`, the Recycle Bin and console colors still deserve a quick manual check.
+The original synthetic demo was run on Windows, Python 3.14 and PyTorch 2.15.0+cpu. The later changes were developed on Linux (Python 3.13, PyTorch 2.15.0 from PyPI, pypdf 7.1.1): all 86 `unittest` tests pass with four Windows-only tests skipped (junction boundary, fixed-drive discovery, Recycle Bin and the open-handle path check), OCR was tested with Tesseract 5.3, and the suite also passes with no optional packages installed, the menu, navigator, review, settings and command line were driven with scripted input and in a real terminal, and the HTML report was rendered in a browser at desktop and phone widths. **They have not been run on Windows here**: the CI workflow runs the whole suite, including the Windows-only tests, on Windows for every push, and `run.bat`, `tree.com`, the Recycle Bin and console colors still deserve a quick manual check.
 
-Historical default-seed results on the checkpoint synthetic corpus (held-out test, 432 paths): precision 0.797, recall 0.857, F1 0.826, ROC AUC 0.945; the all-positive baseline F1 is 0.667. Five consecutive seeds gave F1 0.851 +/- 0.016 (range 0.826-0.873) and AUC 0.931 +/- 0.017. The shuffled-label control scored AUC 0.45 against 0.95 for real labels, so the CNN learns from the labels rather than memorizing. The sweep confirmed the default architecture (32 filters, kernel 5, dropout 0.2) as best on validation. Calibration: expected calibration error is 0.12; validation is nearly separable, so the fitted temperature stays at 1.0; the remaining over-confidence most likely comes from decoy families that happen to be rarer in validation than in test. The error analysis attributes most mistakes to those decoys (for example benign `reports/weather` files and PII-bearing files named only `records` or in other languages), which no path-only model can separate; this is why verification reads the contents of the top files. Scores here are on synthetic data and do not establish real-world accuracy. No broad real-drive traversal or real personal-file inspection was performed. NumPy is included in the dependencies to prevent PyTorch missing-NumPy startup warnings.
+Final-model results are in section 3. Historical default-seed results on the checkpoint synthetic corpus (held-out test, 432 paths): precision 0.797, recall 0.857, F1 0.826, ROC AUC 0.945; the all-positive baseline F1 is 0.667. Five consecutive seeds gave F1 0.851 +/- 0.016 (range 0.826-0.873) and AUC 0.931 +/- 0.017. The shuffled-label control scored AUC 0.45 against 0.95 for real labels, so the CNN learns from the labels rather than memorizing. The sweep confirmed the default architecture (32 filters, kernel 5, dropout 0.2) as best on validation. Calibration: expected calibration error is 0.12; validation is nearly separable, so the fitted temperature stays at 1.0; the remaining over-confidence most likely comes from decoy families that happen to be rarer in validation than in test. The error analysis attributes most mistakes to those decoys (for example benign `reports/weather` files and PII-bearing files named only `records` or in other languages), which no path-only model can separate; this is why verification reads the contents of the top files. Scores here are on synthetic data and do not establish real-world accuracy. No broad real-drive traversal or real personal-file inspection was performed. NumPy is included in the dependencies to prevent PyTorch missing-NumPy startup warnings.
 

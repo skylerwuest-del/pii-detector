@@ -8,24 +8,24 @@ import string
 # Change these values to experiment with the model.
 # ==================================================
 EMBEDDING_DIM = 16  # Numbers per character; higher is richer/slower, lower is simpler.
-NUM_FILTERS = 32  # Learned pattern detectors; higher adds capacity/overfitting, lower reduces it.
-KERNEL_SIZE = 5  # Characters per window; higher sees longer fragments, lower sees shorter ones.
+NUM_FILTERS = 20  # Learned pattern detectors; higher adds capacity/overfitting, lower reduces it.
+KERNEL_SIZE = 3  # Characters per window; higher sees longer fragments, lower sees shorter ones.
 STRIDE = 1  # Window step; higher is faster but skips positions, lower preserves detail (minimum 1).
 PADDING = 2  # Zeros around convolution input; higher retains more edge windows, lower crops edges.
-DROPOUT_RATE = 0.2  # Fraction disabled during training; higher regularizes more, lower fits more freely.
+DROPOUT_RATE = 0.3  # Fraction disabled during training; higher regularizes more, lower fits more freely.
 MAX_PATH_LENGTH = 160  # Characters retained; higher uses more memory/context, lower drops more prefixes.
 CHARACTERS = string.ascii_lowercase + string.digits + "/._- ()[]@!#$%&+=';,"  # More characters reduce unknowns but enlarge embedding.
 VOCABULARY_SIZE = len(CHARACTERS) + 2  # Derived: padding + unknown + characters; do not edit independently.
 LEARNING_RATE = 0.002  # Update size; higher learns faster but may oscillate, lower learns slower.
-BATCH_SIZE = 32  # Examples per update; higher uses more memory/smoother updates, lower adds noise.
-EPOCHS = 25  # Passes through training data; higher may overfit, lower may underfit.
-RANDOM_SEED = 471  # Training seed for initialization, batch order, dropout and augmentation.
+BATCH_SIZE = 64  # Examples per update; higher uses more memory/smoother updates, lower adds noise.
+EPOCHS = 35  # Passes through training data; higher may overfit, lower may underfit.
+RANDOM_SEED = 100  # Training seed for initialization, batch order, dropout and augmentation.
 DATASET_SEED = 471  # Separate seed for family assignment and synthetic example generation.
 TRAIN_SPLIT = 0.70  # Share of template families for training; higher leaves fewer held-out families.
 VALIDATION_SPLIT = 0.15  # Share for checkpoint selection; higher leaves fewer training/test families.
 TEST_SPLIT = 0.15  # Share for final evaluation; higher leaves fewer training families; shares must sum to 1.
-PREDICTION_THRESHOLD = 0.5  # Positive decision cutoff; higher lowers recall, lower usually lowers precision.
-WEIGHT_DECAY = 0.01  # AdamW penalty on large weights; higher regularizes more, 0 disables it.
+PREDICTION_THRESHOLD = 0.6  # Positive decision cutoff; higher lowers recall, lower usually lowers precision.
+WEIGHT_DECAY = 0.02  # AdamW penalty on large weights; higher regularizes more, 0 disables it.
 GRADIENT_CLIP = 1.0  # Largest gradient norm per update; lower stabilizes, None disables clipping.
 BALANCE_CLASSES = True  # True weights the rarer label in the loss; False treats every example equally.
 CHECKPOINT_BY = "auc"  # Epoch kept: "auc" = best validation ranking (what scans use), "loss" = lowest validation loss.
@@ -35,7 +35,7 @@ USE_LR_SCHEDULER = True  # Reduce learning rate on a validation-loss plateau.
 EARLY_STOPPING_PATIENCE = 8  # Epochs without improvement before training stops; None trains all EPOCHS.
 AUGMENT_TRAINING_PATHS = True  # True varies training paths every epoch (folders, separators, copy suffixes, typos).
 AUGMENT_PROBABILITY = 0.5  # Chance of each path variation; higher = more variety, lower stays closer to the data.
-AUTO_TUNE_THRESHOLD = True  # True saves a validation-tuned cutoff with the checkpoint; False always uses PREDICTION_THRESHOLD.
+AUTO_TUNE_THRESHOLD = False  # True saves a validation-tuned cutoff with the checkpoint; False always uses PREDICTION_THRESHOLD.
 THRESHOLD_F_BETA = 2.0  # Tuning weight: 2 favors recall (missing PII costs more), 1 balances, 0.5 favors precision.
 USE_METADATA_FEATURES = False  # True adds file size, depth and type group as extra CNN inputs; most useful with feedback labels.
 STRIP_ACCENTS = True  # True folds accents (nomina = nómina) before encoding; saved with the checkpoint.
@@ -44,7 +44,7 @@ USE_FEEDBACK = True  # True adds your review decisions (data/feedback.json) to t
 FEEDBACK_REPEAT = 3  # Copies of each feedback example per epoch; higher trusts your labels more.
 NUM_THREADS = 2  # CPU threads for training and inference; higher is faster but uses more of the computer.
 EXAMPLES_PER_FAMILY = 12  # Synthetic variants per family; higher grows data/time, lower reduces diversity.
-PATH_FAMILIES = 232  # Total unique synthetic templates across both labels.
+PATH_FAMILIES = 353  # Total unique synthetic templates across both labels.
 PROJECT_DIRECTORY = Path(__file__).resolve().parent  # Project anchor; changing moves default artifacts.
 TEST_DIRECTORY = PROJECT_DIRECTORY / "synthetic_demo"  # Authorized synthetic demo root; changing selects another demo location.
 OUTPUT_DIRECTORY = PROJECT_DIRECTORY / "outputs"  # Reports and checkpoint folder; changing relocates outputs.

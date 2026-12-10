@@ -139,9 +139,10 @@ class ImprovementTests(unittest.TestCase):
         return path
 
     def test_predictor_threshold_source(self):
-        self.assertAlmostEqual(Predictor(self.checkpoint_with(0.31)).threshold, 0.31)
-        self.assertEqual(Predictor(self.checkpoint_with(None)).threshold, config.PREDICTION_THRESHOLD)
-        with patch.object(config, "AUTO_TUNE_THRESHOLD", False):
+        with patch.object(config, "AUTO_TUNE_THRESHOLD", True):  # A tuned cutoff saved with the model wins...
+            self.assertAlmostEqual(Predictor(self.checkpoint_with(0.31)).threshold, 0.31)
+            self.assertEqual(Predictor(self.checkpoint_with(None)).threshold, config.PREDICTION_THRESHOLD)
+        with patch.object(config, "AUTO_TUNE_THRESHOLD", False):  # ...unless the fixed manual cutoff is selected.
             self.assertEqual(Predictor(self.checkpoint_with(0.31)).threshold, config.PREDICTION_THRESHOLD)
 
     def test_short_training_run_and_shuffled_control(self):
