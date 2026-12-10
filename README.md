@@ -4,6 +4,8 @@ A Windows-first terminal application using **exactly one machine learning algori
 
 Use generated synthetic files for demonstrations. Other directories and computers require ownership or explicit audit authorization. Tests and the demo never scan real drives.
 
+**Final technical report:** [`docs/Final_Report.pdf`](docs/Final_Report.pdf) (problem, algorithm, experimental design and baselines, results, limitations and tactical implications). Every number in it is reproduced by `python evaluate.py`.
+
 ## Final Project Checkpoint
 
 The six checkpoint requirements are answered in order below. Everything else in this README is the detailed reference.
