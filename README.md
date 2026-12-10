@@ -19,7 +19,7 @@ The six checkpoint requirements are answered in order below. Everything else in 
 
 ### 1. Core algorithm
 
-The approved algorithm is a **character-level 1D convolutional neural network**, the project's only machine-learning algorithm. Each relative file path, such as `hr/employees.csv`, is encoded as character IDs (`preprocessing.py`). A learned embedding feeds a `Conv1d` layer of 32 filters over 5-character windows, followed by ReLU, global max pooling, dropout and a linear layer that outputs one logit per path (`model.py`). Training (`train.py`) minimizes binary cross-entropy with backpropagation and the AdamW optimizer. It selects the best epoch on validation data and evaluates once on held-out path families. The sigmoid of the logit is the risk score used to rank files. The step-by-step tensor shapes and formulas are in [CNN operations and mathematics](#cnn-operations-and-mathematics).
+The approved algorithm is a **character-level 1D convolutional neural network**, the project's only machine-learning algorithm. Each relative file path, such as `hr/employees.csv`, is encoded as character IDs (`preprocessing.py`). A learned embedding feeds a `Conv1d` layer of 20 filters over 3-character windows, followed by ReLU, global max pooling, dropout and a linear layer that outputs one logit per path (`model.py`). Training (`train.py`) minimizes binary cross-entropy with backpropagation and the AdamW optimizer. It selects the best epoch on validation data and evaluates once on held-out path families. The sigmoid of the logit is the risk score used to rank files. The step-by-step tensor shapes and formulas are in [CNN operations and mathematics](#cnn-operations-and-mathematics).
 
 ### 2. Demonstration
 
@@ -27,9 +27,9 @@ Representative scenario: rank and verify the synthetic folder `synthetic_demo` (
 
 1. Install 64-bit Python 3.11 or newer (from python.org, with "Add python.exe to PATH" checked).
 2. Clone or download this repository and double-click **`run.bat`**.
-3. Choose **6** to install dependencies, then **G**. In **Models**, generate a dataset, train an experiment, and explicitly activate your chosen checkpoint. Choose **4** to run the synthetic scan demonstration with the active model.
-4. Optional: `.\.venv\Scripts\python -m unittest discover -s tests -v` runs all automated tests (expected: `OK`, a few Windows/OCR-specific tests may be skipped).
-.\.venv\Scripts\python evaluate.py                           # reproduce README results, baselines and variability
+3. Choose **6** to install dependencies (internet needed once), then **4** for the demonstration. On a fresh checkout the demo first generates the synthetic dataset, trains the final model with the `config.py` defaults and activates it (about 15 seconds), then scans `synthetic_demo`. It never replaces a model you activated yourself. Choose **G** for the graphical interface, where **Models** lets you train, compare and activate other experiments.
+4. Optional: `.\.venv\Scripts\python -m unittest discover -s tests -v` runs all automated tests (expected: `OK`; a few Windows- or OCR-specific tests may be skipped).
+5. Optional: `.\.venv\Scripts\python evaluate.py` reproduces every result in section 3, including the baselines and 5-seed variability (about 2 minutes).
 
 What the demo shows, in order:
 
@@ -43,7 +43,7 @@ Everything uses generated, fictional data. The program never deletes files on it
 
 ### 3. Correctness checks and results
 
-The repository has 88 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
+The repository has 89 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
 
 | # | Check (test) | What it verifies | Expected behavior | Observed result |
 |---|---|---|---|---|
@@ -147,7 +147,7 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 - *Cleanup:* a review screen to open, keep, dismiss, quarantine (restorable) or send files to the Recycle Bin, with decisions reused as training labels.
 - *Interface:* redesigned terminal UI, settings menu, command-line commands with exit codes, more `run.bat` options.
 - *Quality:* 48 more tests (62 at the checkpoint), CI on Windows and Linux, README updates.
-- *After the checkpoint:* the graphical interface with charts (Zachary); credential detection, experiment history and comparisons, explicit held-out evaluation and the realistic demo laptop (Skyler); the final model configuration, baselines and speed measurements (both). 88 tests now, and `evaluate.py` reproduces every reported result.
+- *After the checkpoint:* the graphical interface with charts (Zachary); credential detection, experiment history and comparisons, explicit held-out evaluation and the realistic demo laptop (Skyler); the final model configuration, baselines and speed measurements (both). 89 tests now, and `evaluate.py` reproduces every reported result.
 
 #### Remaining tasks
 
@@ -420,7 +420,7 @@ Lesson 41 extensions now implemented (confirm against your course rubric): a lar
 
 ## Verification in the development environment
 
-The original synthetic demo was run on Windows, Python 3.14 and PyTorch 2.15.0+cpu. The later changes were developed on Linux (Python 3.13, PyTorch 2.15.0 from PyPI, pypdf 7.1.1): all 88 `unittest` tests pass with four Windows-only tests skipped (junction boundary, fixed-drive discovery, Recycle Bin and the open-handle path check), OCR was tested with Tesseract 5.3, and the suite also passes with no optional packages installed, the menu, navigator, review, settings and command line were driven with scripted input and in a real terminal, and the HTML report was rendered in a browser at desktop and phone widths. **They have not been run on Windows here**: the CI workflow runs the whole suite, including the Windows-only tests, on Windows for every push, and `run.bat`, `tree.com`, the Recycle Bin and console colors still deserve a quick manual check.
+The original synthetic demo was run on Windows, Python 3.14 and PyTorch 2.15.0+cpu. The later changes were developed on Linux (Python 3.13, PyTorch 2.15.0 from PyPI, pypdf 7.1.1): all 89 `unittest` tests pass with four Windows-only tests skipped (junction boundary, fixed-drive discovery, Recycle Bin and the open-handle path check), OCR was tested with Tesseract 5.3, and the suite also passes with no optional packages installed, the menu, navigator, review, settings and command line were driven with scripted input and in a real terminal, and the HTML report was rendered in a browser at desktop and phone widths. **They have not been run on Windows here**: the CI workflow runs the whole suite, including the Windows-only tests, on Windows for every push, and `run.bat`, `tree.com`, the Recycle Bin and console colors still deserve a quick manual check.
 
 Final-model results are in section 3. Historical default-seed results on the checkpoint synthetic corpus (held-out test, 432 paths): precision 0.797, recall 0.857, F1 0.826, ROC AUC 0.945; the all-positive baseline F1 is 0.667. Five consecutive seeds gave F1 0.851 +/- 0.016 (range 0.826-0.873) and AUC 0.931 +/- 0.017. The shuffled-label control scored AUC 0.45 against 0.95 for real labels, so the CNN learns from the labels rather than memorizing. The sweep confirmed the default architecture (32 filters, kernel 5, dropout 0.2) as best on validation. Calibration: expected calibration error is 0.12; validation is nearly separable, so the fitted temperature stays at 1.0; the remaining over-confidence most likely comes from decoy families that happen to be rarer in validation than in test. The error analysis attributes most mistakes to those decoys (for example benign `reports/weather` files and PII-bearing files named only `records` or in other languages), which no path-only model can separate; this is why verification reads the contents of the top files. Scores here are on synthetic data and do not establish real-world accuracy. No broad real-drive traversal or real personal-file inspection was performed. NumPy is included in the dependencies to prevent PyTorch missing-NumPy startup warnings.
 
