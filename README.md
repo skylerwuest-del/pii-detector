@@ -29,6 +29,7 @@ Representative scenario: rank and verify the synthetic folder `synthetic_demo` (
 2. Clone or download this repository and double-click **`run.bat`**.
 3. Choose **6** to install dependencies, then **G**. In **Models**, generate a dataset, train an experiment, and explicitly activate your chosen checkpoint. Choose **4** to run the synthetic scan demonstration with the active model.
 4. Optional: `.\.venv\Scripts\python -m unittest discover -s tests -v` runs all automated tests (expected: `OK`, a few Windows/OCR-specific tests may be skipped).
+.\.venv\Scripts\python evaluate.py                           # reproduce README results, baselines and variability
 
 What the demo shows, in order:
 
@@ -42,7 +43,7 @@ Everything uses generated, fictional data. The program never deletes files on it
 
 ### 3. Correctness checks and results
 
-The repository has 86 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
+The repository has 88 automated `unittest` tests (`tests/`), run on Windows and Linux for every push by GitHub Actions (`.github/workflows/tests.yml`). The checks below are the most important ones for the CNN and the safety rules. Each one states what is checked, what correct behavior looks like, and the observed result. Run any single test with `python -m unittest -v tests.<file>.<Class>.<test>`.
 
 | # | Check (test) | What it verifies | Expected behavior | Observed result |
 |---|---|---|---|---|
@@ -60,42 +61,45 @@ The repository has 86 automated `unittest` tests (`tests/`), run on Windows and 
 Held-out results above are on synthetic data. They show the algorithm works as designed, not real-world accuracy.
 
 
-#### Final model: results, baselines and speed
+#### Final model: results, baselines and variability
 
-The final model is the configuration presented in class, now the defaults in `config.py`: kernel size 3, 20 filters, dropout 0.3, learning rate 0.002, batch size 64, 35 epochs (early stopping kept epoch 25), weight decay 0.02, training seed 100, a fixed decision threshold of 0.6, on 353 path families (2,952 training, 624 validation and 660 held-out test paths, dataset seed 471). Running `python demo.py` or "Generate data and retrain" reproduces these numbers exactly.
+**Reproduce everything below with one command:** `python evaluate.py` (about 2 minutes on a laptop CPU). It works in a temporary folder, leaves your saved model and data untouched, and writes `outputs/evaluation.json` and `outputs/evaluation.md`.
 
-| Held-out test (660 paths, 336 with PII) | Precision | Recall | F1 | ROC AUC |
+The final model is the configuration presented in class, the defaults in `config.py`: kernel size 3, 20 filters, dropout 0.3, learning rate 0.002, batch size 64, up to 35 epochs, weight decay 0.02, a fixed decision threshold of 0.6, on 353 path families (2,952 training, 624 validation and 660 held-out test paths, dataset seed 471). Every method below is scored on the same 660 test paths (336 with PII), whose path families never appear in training.
+
+| Method | Precision | Recall | F1 | ROC AUC |
 |---|---|---|---|---|
-| **CNN (final model)** | **0.885** | **0.827** | **0.855** | **0.952** |
-| Shuffled-label control (same CNN, scrambled training labels) | 0.000 | 0.000 | 0.000 | 0.571 |
-| Flag every file | 0.509 | 1.000 | 0.675 | 0.5 |
+| **CNN, final model (5 training seeds, mean ± std)** | 0.867 ± 0.033 | 0.815 ± 0.063 | **0.838 ± 0.027** | **0.935 ± 0.010** |
+| Shuffled-label control: the same CNN on scrambled labels (5 seeds) | 0.114 ± 0.229 | 0.005 ± 0.010 | 0.009 ± 0.018 | 0.524 ± 0.054 |
+| Flag every file | 0.509 | 1.000 | 0.675 | |
 | Best single word, chosen on training data (`csv`) | 0.733 | 0.393 | 0.512 | |
-| File extension only (`.csv`, `.tsv`, `.xlsx`) | 0.682 | 0.536 | 0.600 | |
-| Hand-made list of 72 sensitive words (taken from the data generator's own vocabulary) | 0.871 | 0.964 | 0.915 | |
+| File type only (`.csv`, `.tsv`, `.xlsx`) | 0.682 | 0.536 | 0.600 | |
+| Keyword list: 72 sensitive words taken from the data generator's own vocabulary | 0.871 | 0.964 | 0.915 | |
 
-Confusion matrix: 278 PII files caught, 58 missed, 36 false alarms, 288 benign files correctly skipped.
+Per seed, F1 ranged from 0.784 to 0.857 and ROC AUC from 0.925 to 0.952. Seed 100 (the default) gives precision 0.885, recall 0.827, F1 0.855, ROC AUC 0.952; confusion matrix 278 PII files caught, 58 missed, 36 false alarms, 288 correctly skipped. The presentation's results slide shows the team's best tuned run (F1 0.838, ROC AUC 0.967); its F1 matches the 5-seed mean, and its AUC is above the seed range, so the table above is the typical result.
 
-| Same test files with messier names | CNN F1 | Keyword-list F1 |
+| Same test files with messier names (seed 100 model) | CNN F1 | Keyword-list F1 |
 |---|---|---|
 | Clean names | 0.855 | 0.915 |
-| One random typo per name | 0.851 | 0.862 |
-| Two random typos per name | 0.847 | 0.819 |
+| One random typo per name | 0.851 | 0.860 |
+| Two random typos per name | 0.824 | 0.819 |
 | Changed separators, copy suffixes, extra parent folders | 0.849 | 0.890 |
 
-**What this shows.** The CNN learns real signal: it is far above the shuffled-label control (which stays near chance) and above any single feature, so no one word or extension decides. A keyword list built from the generator's own word pools does better on clean synthetic names, because those names were generated from exactly those words. The CNN learned its vocabulary without anyone writing a list and degrades less when names are misspelled, but this synthetic data cannot show it beating a well-chosen keyword list. That needs real, independently named files. Scores rank files; reading the top files' contents (stage 2) is what confirms PII.
+**What this shows.**
+- The CNN learns real signal: across 5 seeds the shuffled-label control stays at chance (AUC 0.52 ± 0.05) while the real model reaches 0.94 ± 0.01.
+- No single feature decides: the best one-word rule (F1 0.51) and file type alone (0.60) are far below the CNN (0.84).
+- Results vary by training seed (F1 ± 0.03, recall ± 0.06), so a single run should not be over-interpreted.
+- A keyword list built from the generator's own word pools beats the CNN on clean synthetic names, because those names were generated from exactly those words. With typos the two converge (0.82 each with two typos per name). The CNN learned its vocabulary without anyone writing a list, but this synthetic data cannot show it beating a well-chosen keyword list; that needs real, independently named files.
+- Scores rank files; reading the top files' contents (stage 2) is what confirms PII.
 
-**Speed** (4-core 2.3 GHz cloud CPU, 2 PyTorch threads; a typical laptop is similar):
+**Speed** (`evaluate.py`; 4-core 2.3 GHz cloud CPU, 2 PyTorch threads; a typical laptop is similar):
 
 | Task | Time |
 |---|---|
-| Generate the synthetic dataset | 1.5 s |
-| Train the final model (33 epochs, 2,952 paths) | 8 s |
-| CNN scoring alone | about 55,000 file names per second |
-| Rank a 20,000-file folder, including walking the disk | 2.3 s (about 8,800 files/s) |
-| Rescan the same folder (unchanged files reuse saved scores) | 1.7 s |
-| Verify one 4 KB text file's contents | 1.2 ms |
-| Verify a 256 KB file (the read limit) | 67 ms |
-| OCR one small image | 0.1 s |
+| Train the final model | about 9 s |
+| CNN scoring alone | about 52,000 file names per second |
+| Rank a 20,000-file folder, including walking the disk | 2.6 s (rescan with saved scores: 1.9 s) |
+| Check one 4 KB text file's contents | 1.5 ms |
 
 ### 4. How to run
 
@@ -143,7 +147,7 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 - *Cleanup:* a review screen to open, keep, dismiss, quarantine (restorable) or send files to the Recycle Bin, with decisions reused as training labels.
 - *Interface:* redesigned terminal UI, settings menu, command-line commands with exit codes, more `run.bat` options.
 - *Quality:* 48 more tests (62 at the checkpoint), CI on Windows and Linux, README updates.
-- *After the checkpoint:* the graphical interface with charts (Zachary); credential detection, experiment history and comparisons, explicit held-out evaluation and the realistic demo laptop (Skyler); the final model configuration, baselines and speed measurements (both). 86 tests now.
+- *After the checkpoint:* the graphical interface with charts (Zachary); credential detection, experiment history and comparisons, explicit held-out evaluation and the realistic demo laptop (Skyler); the final model configuration, baselines and speed measurements (both). 88 tests now, and `evaluate.py` reproduces every reported result.
 
 #### Remaining tasks
 
@@ -151,7 +155,7 @@ Full details: [Windows installation](#windows-installation-and-complete-demonstr
 - Measure accuracy on real (consented, non-sensitive) folders; all reported numbers are synthetic.
 - Collect review feedback and retrain, so the model reflects real file names.
 - Improve calibration (scores are still over-confident: expected calibration error 0.12).
-- Show the CNN beating a keyword list on real, independently named files; on synthetic names a keyword list built from the generator's vocabulary scores higher (section 3).
+- Show the CNN beating a keyword list on real, independently named files; on synthetic names a keyword list built from the generator's vocabulary scores higher, and the two converge with typos (section 3).
 - Reduce overfitting from limited data: validation loss flattens while training loss keeps falling, so more and more varied training families are needed.
 - A full parser for legacy `.doc/.xls/.msg` (the current reader recovers text runs only), non-English schedule words, and race protection during directory traversal (file opening is already protected).
 
@@ -224,6 +228,7 @@ inspection.py       Limited text/CSV readers and deterministic verification
 main.py             Menu, navigator shell, settings, command line and explicit approval prompts
 review.py           Review flagged files: open, keep, dismiss, quarantine, Recycle Bin; feedback labels
 report.py           Self-contained HTML report (counts and paths, never matched values)
+evaluate.py         Reproduces every reported result: seeds, shuffled-label control, baselines, robustness, speed
 ui.py               Stdlib-only terminal helpers: color (auto-off when piped), tables, progress, loss chart
 gui.py              Graphical interface (Tkinter): all features in tabs, background jobs with progress/Cancel
 gui_charts.py       Charts drawn on a Tk canvas (no plotting dependency), light and dark themes
@@ -415,7 +420,7 @@ Lesson 41 extensions now implemented (confirm against your course rubric): a lar
 
 ## Verification in the development environment
 
-The original synthetic demo was run on Windows, Python 3.14 and PyTorch 2.15.0+cpu. The later changes were developed on Linux (Python 3.13, PyTorch 2.15.0 from PyPI, pypdf 7.1.1): all 86 `unittest` tests pass with four Windows-only tests skipped (junction boundary, fixed-drive discovery, Recycle Bin and the open-handle path check), OCR was tested with Tesseract 5.3, and the suite also passes with no optional packages installed, the menu, navigator, review, settings and command line were driven with scripted input and in a real terminal, and the HTML report was rendered in a browser at desktop and phone widths. **They have not been run on Windows here**: the CI workflow runs the whole suite, including the Windows-only tests, on Windows for every push, and `run.bat`, `tree.com`, the Recycle Bin and console colors still deserve a quick manual check.
+The original synthetic demo was run on Windows, Python 3.14 and PyTorch 2.15.0+cpu. The later changes were developed on Linux (Python 3.13, PyTorch 2.15.0 from PyPI, pypdf 7.1.1): all 88 `unittest` tests pass with four Windows-only tests skipped (junction boundary, fixed-drive discovery, Recycle Bin and the open-handle path check), OCR was tested with Tesseract 5.3, and the suite also passes with no optional packages installed, the menu, navigator, review, settings and command line were driven with scripted input and in a real terminal, and the HTML report was rendered in a browser at desktop and phone widths. **They have not been run on Windows here**: the CI workflow runs the whole suite, including the Windows-only tests, on Windows for every push, and `run.bat`, `tree.com`, the Recycle Bin and console colors still deserve a quick manual check.
 
 Final-model results are in section 3. Historical default-seed results on the checkpoint synthetic corpus (held-out test, 432 paths): precision 0.797, recall 0.857, F1 0.826, ROC AUC 0.945; the all-positive baseline F1 is 0.667. Five consecutive seeds gave F1 0.851 +/- 0.016 (range 0.826-0.873) and AUC 0.931 +/- 0.017. The shuffled-label control scored AUC 0.45 against 0.95 for real labels, so the CNN learns from the labels rather than memorizing. The sweep confirmed the default architecture (32 filters, kernel 5, dropout 0.2) as best on validation. Calibration: expected calibration error is 0.12; validation is nearly separable, so the fitted temperature stays at 1.0; the remaining over-confidence most likely comes from decoy families that happen to be rarer in validation than in test. The error analysis attributes most mistakes to those decoys (for example benign `reports/weather` files and PII-bearing files named only `records` or in other languages), which no path-only model can separate; this is why verification reads the contents of the top files. Scores here are on synthetic data and do not establish real-world accuracy. No broad real-drive traversal or real personal-file inspection was performed. NumPy is included in the dependencies to prevent PyTorch missing-NumPy startup warnings.
 
